@@ -4,7 +4,7 @@ const path=require('node:path');
 const os=require('node:os');
 const {execFile}=require('node:child_process');
 const {promisify}=require('node:util');
-const {randomUUID}=require('node:crypto');
+const {randomUUID,createHash}=require('node:crypto');
 const {ProductiveWork}=require('./productive-work');
 const execAsync=promisify(execFile);
 const GiB=1024**3;
@@ -21,6 +21,7 @@ const DEF=Object.freeze({
  rootCooldownMinutes:10,
  resourceHeavyTestLanes:2,
  productiveWork:false,
+ coordinateOnChange:false,
  reserveWorkers:0
 });
 const parse=x=>{const v=Date.parse(x||'');return Number.isFinite(v)?v:0};
@@ -40,6 +41,7 @@ function verifySettings(x){
  ensureInt(x.targetWorking,3,64,'targetWorking');
  ensureInt(x.reserveWorkers,0,8,'reserveWorkers');
  if(typeof x.productiveWork!=='boolean')throw Error('productiveWork must be boolean');
+ if(typeof x.coordinateOnChange!=='boolean')throw Error('coordinateOnChange must be boolean');
  ensureInt(x.maxDispatchPerTick,1,12,'maxDispatchPerTick');
  ensureInt(x.minQuietSeconds,60,1200,'minQuietSeconds');
  ensureInt(x.repeatNoProgressBackoffMinutes,5,120,'repeatNoProgressBackoffMinutes');
@@ -232,6 +234,18 @@ class Sustain {
   }
   return null;
  }
+ nativeCoordination(root,sessions,now){
+  if(!this.config.coordinateOnChange||!canReceiveInstruction(root))return null;
+  const workers=sessions.filter(s=>s.kind==='worker'&&!s.isTerminated&&!s.replacedBy).map(s=>({
+   id:s.id,activity:s.activity,branch:s.branch||null,commits:s.branchState?.commits||0,unpushed:s.branchState?.unpushed||0,
+   completedAt:s.busy?null:s.lastActivity||null,prs:(s.prs||[]).map(p=>[p.number,p.state]).sort()
+  })).sort((a,b)=>a.id.localeCompare(b.id));
+  if(!workers.length)return null;
+  const key='root:native-progress:'+createHash('sha256').update(JSON.stringify(workers)).digest('hex');
+  const reason='Coordinate changed native work and delivery evidence';
+  const message='FLEET WORK EVENT: The native worker roster, completed turn, or committed work has changed. Reconcile your existing exclusive task ledger and actual worker reports; review ready candidates, resolve concrete blockers, and assign the next useful authorized P0/P1 work where ownership is clear. Follow the current saved run model, recursive delegation and quota settings. No new spending, merge approval, test result or task completion is implied by this event. GitHub data may be unavailable: verify live provider checks and branches before publishing or integrating; continue independent local implementation and use the authenticated publishing bridge when available. Do not repeat an unchanged audit, manufacture work, or reassign completed no-gap tasks. Preserve Pause/Stop and real provider exhaustion. Native observations: '+workers.filter(w=>w.activity!=='exited'||w.unpushed).slice(-32).map(w=>w.id+' '+w.activity+(w.unpushed?' unpushed='+w.unpushed:'')).join('; ')+'.';
+  return this.possibleDispatch(root,'root',key,message,reason,now,{priority:0});
+ }
  async buildPlan(){
   const snap=await this.getState(true);
   const resources=await this.turbo.signals(snap);
@@ -262,9 +276,12 @@ class Sustain {
   const root=liveRoot;
   if(!root)blocked='No live primary orchestrator';
   if(snap.offline)blocked='Orchestrator roster is an offline snapshot';
-  if(!gh||gh.fresh===false)blocked='GitHub snapshot unavailable or stale; no automatic assignments';
+  const githubFresh=!!gh&&gh.fresh!==false;
+  const coordination=this.nativeCoordination(root,snap.sessions,now);
+  if(!githubFresh&&!coordination)blocked=blocked||'GitHub snapshot unavailable or stale; no automatic assignments';
+  if(coordination)actions.push(coordination);
   for(const s of snap.sessions){
-   if(!canReceiveInstruction(s))continue;
+   if(!githubFresh||!canReceiveInstruction(s))continue;
    const deliveryHold=this.deliveryLedger?.holdFor(s.id,now);if(deliveryHold){held.push({id:s.id,...deliveryHold});continue;}
    const owned=(s.prs||[]).filter(p=>['open','draft'].includes(p.state)&&prs.some(g=>g.number===p.number));
    let message=null,reason='',type='',key='',priority=5,issueId=null;
@@ -308,7 +325,7 @@ class Sustain {
   }
    // The catalog supplies candidates only for primary-approved source blobs.
    let productivityPlan={tasks:[],reserveIds:[]};
-   if(this.config.productiveWork){
+   if(githubFresh&&this.config.productiveWork){
     productivityPlan=this.productivity.candidates(snap.sessions,{signals:this.signals,now,reserveWorkers:this.config.reserveWorkers});
     for(const task of productivityPlan.tasks){
      const s=snap.sessions.find(x=>x.id===task.agentId),existing=actions.find(x=>x.id===task.agentId);
@@ -317,7 +334,7 @@ class Sustain {
      if(action)actions.push({...action,productiveTask:task});
     }
    }
-  if(this.config.productiveWork){
+  if(githubFresh&&this.config.productiveWork){
    for(const task of this.artifactReviews.candidates(snap.sessions,this.productivity,{signals:this.signals,now})){
     const s=snap.sessions.find(x=>x.id===task.agentId),existing=actions.find(x=>x.id===task.agentId);
     if(existing&&!['refill','productive'].includes(existing.type))continue;
@@ -339,7 +356,7 @@ class Sustain {
   const effectiveBatch=resources.throttledReason?1:this.config.maxDispatchPerTick;
   const selected=actions.slice(0,Math.min(capacity,effectiveBatch));
   return {
-   observedAt:new Date(now).toISOString(),snapshot:snap,gh,resources,blocked,working,pending,waiting,held,rootId:root?.id||null,
+   observedAt:new Date(now).toISOString(),snapshot:snap,gh,githubFresh,coordinationOnly:!githubFresh&&!!coordination,resources,blocked,working,pending,waiting,held,rootId:root?.id||null,
    reserveIds:productivityPlan.reserveIds,productiveError:productivityPlan.error||null,
    proposed:actions.map(({id,type,priority,reason,issue},index)=>({id,type,priority,reason,issue,queuePosition:index+1,etaSeconds:blocked||index>=capacity?null:Math.max(0,Math.ceil(((this.nextTick?parse(this.nextTick):now)-now)/1000))+Math.floor(index/Math.max(1,effectiveBatch))*this.config.intervalSeconds,etaKind:'estimate_if_capacity_unchanged'})),
    selected,eligible:actions.length,leases:Object.keys(this.status.leases).length
@@ -348,7 +365,7 @@ class Sustain {
  async preview(){
   if(this.running)throw Error('Sustained dispatch already running');
   const p=await this.buildPlan();
-  this.latest={at:p.observedAt,enabled:this.config.enabled,blocked:p.blocked,working:p.working,pending:p.pending,waiting:p.waiting,rootId:p.rootId,resources:p.resources,eligible:p.eligible,proposed:p.proposed.slice(0,100),reserveIds:p.reserveIds,productiveError:p.productiveError,selected:p.selected.map(x=>({id:x.id,type:x.type,reason:x.reason,issue:x.issue})),leases:p.leases,held:p.held};
+  this.latest={at:p.observedAt,enabled:this.config.enabled,blocked:p.blocked,githubFresh:p.githubFresh,coordinationOnly:p.coordinationOnly,working:p.working,pending:p.pending,waiting:p.waiting,rootId:p.rootId,resources:p.resources,eligible:p.eligible,proposed:p.proposed.slice(0,100),reserveIds:p.reserveIds,productiveError:p.productiveError,selected:p.selected.map(x=>({id:x.id,type:x.type,reason:x.reason,issue:x.issue})),leases:p.leases,held:p.held};
   return clone(this.latest);
  }
  async tick({forced=false,dryRun=false}={}){
@@ -359,7 +376,7 @@ class Sustain {
   const selected=[];
   try{
    const p=await this.buildPlan();
-   this.latest={at:p.observedAt,enabled:this.config.enabled,blocked:p.blocked,working:p.working,pending:p.pending,waiting:p.waiting,rootId:p.rootId,resources:p.resources,eligible:p.eligible,proposed:p.proposed.slice(0,100),reserveIds:p.reserveIds,productiveError:p.productiveError,selected:p.selected.map(x=>({id:x.id,type:x.type,reason:x.reason,issue:x.issue})),leases:p.leases,held:p.held};
+   this.latest={at:p.observedAt,enabled:this.config.enabled,blocked:p.blocked,githubFresh:p.githubFresh,coordinationOnly:p.coordinationOnly,working:p.working,pending:p.pending,waiting:p.waiting,rootId:p.rootId,resources:p.resources,eligible:p.eligible,proposed:p.proposed.slice(0,100),reserveIds:p.reserveIds,productiveError:p.productiveError,selected:p.selected.map(x=>({id:x.id,type:x.type,reason:x.reason,issue:x.issue})),leases:p.leases,held:p.held};
    this.status.lastTick=new Date(now).toISOString();this.status.ticks=(this.status.ticks||0)+1;
    if(p.blocked||dryRun){this.save();return {sent:[],blocked:p.blocked,preview:this.latest,dryRun}}
    for(const action of p.selected){
