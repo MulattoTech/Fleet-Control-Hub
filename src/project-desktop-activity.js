@@ -2,6 +2,7 @@
 
 const net=require('node:net');
 const {createHmac,randomBytes}=require('node:crypto');
+const {setTimeout:delay}=require('node:timers/promises');
 
 const SOURCE='codex-desktop-loopback-observer';
 const MAX_RESPONSE_BYTES=65536;
@@ -76,6 +77,7 @@ function parseObserver(data,projectId,now,sliceKey){
     latest_activity_utc:latestMs===null?null:new Date(latestMs).toISOString(),
     age_seconds:Math.max(0,Math.floor((now-observedMs)/1000)),
     counts,
+    ...(nonnegativeCount(data.tokens?.output_tokens)?{observed_output_tokens:data.tokens.output_tokens}:{}),
     slices,
     coverage_partial:data.coverage.partial||missingSessionId
   };
@@ -93,13 +95,14 @@ function copySnapshot(snapshot,maxAgeSeconds,statusOverride){
     max_age_seconds:maxAgeSeconds,
     status,
     counts:{...snapshot.counts},
+    ...(snapshot.observed_output_tokens!==undefined?{observed_output_tokens:snapshot.observed_output_tokens}:{}),
     slices:snapshot.slices.map(slice=>({...slice})),
     coverage_partial:snapshot.coverage_partial
   };
 }
 
 function createProjectDesktopActivity({projectId,originUrl,maxAgeSeconds=30,timeoutMs=2500,
-    fetcher=globalThis.fetch,clock=()=>Date.now()}={}){
+    fetcher=globalThis.fetch,clock=()=>Date.now(),sliceKey=randomBytes(32)}={}){
   if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId))
     throw new TypeError('A valid project id is required');
   const origin=loopbackOrigin(originUrl);
@@ -110,7 +113,6 @@ function createProjectDesktopActivity({projectId,originUrl,maxAgeSeconds=30,time
     throw new TypeError('timeoutMs must be from 1 to 15000');
   if(typeof fetcher!=='function')throw new TypeError('A fetch function is required');
 
-  const sliceKey=randomBytes(32);
   let lastGood=null;
   async function snapshot(){
     const readAt=clock();
@@ -146,6 +148,25 @@ function createProjectDesktopActivity({projectId,originUrl,maxAgeSeconds=30,time
     };
   }
   return {snapshot};
+}
+
+if(require.main===module){
+  const key=process.env.FLEET_ACTIVITY_SLICE_KEY;
+  const observer=createProjectDesktopActivity({
+    projectId:'mjobs',originUrl:'http://127.0.0.1:18726',maxAgeSeconds:60,timeoutMs:1500,
+    ...(key&&/^[a-f0-9]{64}$/.test(key)?{sliceKey:Buffer.from(key,'hex')}:{})
+  });
+  async function collect(){
+    const first=await observer.snapshot();
+    // Mission Control refreshes expired cache entries in the background after a read.
+    if(first.age_seconds!==null&&first.age_seconds>20){
+      await delay(750);
+      const second=await observer.snapshot();
+      if(second.observed_at!==null&&second.observed_at>first.observed_at)return second;
+    }
+    return first;
+  }
+  collect().then(report=>process.stdout.write(JSON.stringify(report)));
 }
 
 module.exports={createProjectDesktopActivity};

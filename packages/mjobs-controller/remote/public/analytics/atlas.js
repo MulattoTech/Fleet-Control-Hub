@@ -7,12 +7,14 @@
  const colors={executing:'#8bbcff',queued:'#82baff',dispatching:'#82baff',reserve:'#b49bff',ci_wait:'#edc67a',review_wait:'#b49bff',settling:'#edc67a',cooldown:'#edc67a',stopped:'#ff9da9',approval:'#ff9da9',primary_wait:'#ff9da9',paused:'#68686f',available:'#68686f',unknown:'#68686f',control_wait:'#edc67a',resource_wait:'#edc67a',quota_wait:'#ff9da9'};
  const labels={executing:'Executing',queued:'Queued',dispatching:'Submitted',reserve:'On-call reserve',ci_wait:'Waiting for CI',review_wait:'Waiting for change',settling:'Turn settling',cooldown:'Delivery backoff',stopped:'Stopped',approval:'Needs a decision',primary_wait:'Waiting for primary',paused:'Dispatch paused',available:'Awaiting useful work',unknown:'Unknown',control_wait:'Control hold',resource_wait:'Resource-limited',quota_wait:'Quota protection'};
  let data=null,collectorStatus=null,pending=false,selected=null,failed=false,projectRequest=0,publishedRequirements=null,syncing=false,repositoryRequest=0,repositorySyncing=false,customRepositories=[],trackedProjects=[],repositorySnapshot=null,repositoryRenderedStatus=null;
+ const controls=$('fleet-controls');
+ if(controls&&['127.0.0.1','localhost'].includes(location.hostname))controls.href='/';
  const reports=new Map(),set=(id,text)=>{$(id).textContent=text;};
  const readable=value=>value===null||value===undefined||value===''?'Unavailable':typeof value==='object'?JSON.stringify(value):String(value);
  function infoGrid(id,entries){const target=$(id);target.replaceChildren();for(const [label,value] of entries){const item=document.createElement('div');item.className='provenance-item';const key=document.createElement('small');key.textContent=label;const val=document.createElement('strong');val.textContent=readable(value);item.append(key,val);target.append(item);}}
  const acceptanceCounts=[['PASS','pass'],['PARTIAL','partial'],['NOT RUN','not_run'],['TOTAL','total']];
  const activityCounts=[['Recent sessions','session_count'],['Active processes','active_process_count'],
-  ['Observed workspaces','workspace_count'],['Changed workspaces','changed_workspace_count']];
+  ['Observed workspaces','workspace_count'],['Changed files','changed_file_count']];
  function renderCounts(id,counts,fields=acceptanceCounts){const target=$(id);target.replaceChildren();for(const [label,key] of fields){const item=document.createElement('div');item.className='count-item';const number=document.createElement('strong');number.textContent=typeof counts?.[key]==='number'&&Number.isFinite(counts[key])?fmt(counts[key]):'Unavailable';const title=document.createElement('span');title.textContent=label;item.append(number,title);target.append(item);}}
  function addRow(container,title,detail,provenance){
   const item=document.createElement('article'),heading=document.createElement('strong'),text=document.createElement('span');
@@ -63,17 +65,19 @@
    campaigns.append(empty);
   }else for(const row of local.campaigns){
    const score=row.scoreboard;
-   const summary=score?`${fmt(score.verified_pass)}/${fmt(score.total)} verified · ${fmt(score.PARTIAL)} partial · ${fmt(score.NOT_RUN)} pending · ${fmt(score.FAIL)} failed · ${fmt(score.BLOCKED)} blocked`:'Status unavailable';
+   const percent=score?.total>0?new Intl.NumberFormat(undefined,{style:'percent',maximumFractionDigits:1}).format(score.verified_pass/score.total):null;
+   const summary=score?`${percent?percent+' complete · ':''}${fmt(score.verified_pass)}/${fmt(score.total)} verified · ${fmt(score.PARTIAL)} partial · ${fmt(score.NOT_RUN)} pending · ${fmt(score.FAIL)} failed · ${fmt(score.BLOCKED)} blocked`:'Status unavailable';
    addRow(campaigns,readable(row.requirement_id),summary,`Recorded ${readable(row.updated_at_utc)} · ${readable(row.source_revision)}`);
   }
   const activityCurrent=setStatus('codex-status',activity?.status,activity?.observed_at,activity?.max_age_seconds||30);
   infoGrid('codex-provenance',[
    ['Source',activity?.source],['Observed at',activity?.observed_at],['Latest activity',activity?.latest_activity_utc],['Freshness limit (seconds)',activity?.max_age_seconds],
+   ['Output tokens across observed sessions',activityCurrent?activity?.observed_output_tokens:null],
    ['Coverage',activity?.coverage_partial===true?'Partial':activity?.coverage_partial===false?'Complete for the configured observer':null]
   ]);
-  renderCounts('codex-counts',activity?.counts,activityCounts);
+  renderCounts('codex-counts',activityCurrent?activity?.counts:null,activityCounts);
   const slices=$('codex-slices');slices.replaceChildren();
-  if(Array.isArray(activity?.slices)&&activity.slices.length){
+  if(activityCurrent&&Array.isArray(activity?.slices)&&activity.slices.length){
    for(const slice of activity.slices)addRow(slices,`${slice.role==='worker'?'Worker':'Coordinator'} ${slice.label}`,`Last observed activity ${readable(slice.latest_activity_utc)}`);
   }else slices.textContent=activityCurrent?'No recent slices reported.':'Slice observations are unavailable.';
   set('project-notice',!activityCurrent?'Codex activity is stale or unavailable.':!publishedCurrent?'Published acceptance sync is stale or unavailable.':activity?.counts?.session_count===0&&activity?.counts?.active_process_count===0?'No recent Codex sessions or active processes observed.':'');
@@ -133,7 +137,9 @@
  const stale=()=>!availability().live;
  const countdown=(at,kind)=>{const t=Date.parse(at||'');if(!Number.isFinite(t))return 'Not predictable';if(stale())return 'Stale';const secs=Math.ceil((t-Date.now())/1000);return secs<=0?'Check due':(kind==='estimate'?'~':'')+duration(secs);};
  function svg(content,w=900,h=195){return '<svg viewBox="0 0 '+w+' '+h+'" role="img" xmlns="http://www.w3.org/2000/svg">'+content+'</svg>';}
- function lineChart(){const rows=data.tokenSeries||[],w=900,h=185,top=18,bottom=160,max=Math.max(1,...rows.map(x=>num(x.output)||0));let body='';
+ function lineChart(){const rows=data.tokenSeries||[];
+  if(!rows.length){set('tokenChart','No native usage records in this window.');return;}
+  const w=900,h=185,top=18,bottom=160,max=Math.max(1,...rows.map(x=>num(x.output)||0));let body='';
   for(let n=0;n<4;n++){const y=top+(bottom-top)*n/3;body+='<line x1="0" y1="'+y+'" x2="900" y2="'+y+'" stroke="#22364a" stroke-dasharray="3 6"/><text x="895" y="'+(y-5)+'" text-anchor="end" fill="#7893ad" font-size="10">'+esc(fmt(max*(1-n/3)))+'</text>';}
   const points=rows.map((x,i)=>[i*w/Math.max(1,rows.length-1),bottom-(num(x.output)||0)/max*(bottom-top)]),d=points.map((p,i)=>(i?'L':'M')+p.map(n=>n.toFixed(2)).join(',')).join(' ');
   if(points.length)body+='<path d="'+d+' L'+w+','+bottom+' L0,'+bottom+' Z" fill="#304b6b66"/><path d="'+d+'" fill="none" stroke="#8bbcff" stroke-width="2.4" stroke-linejoin="round"/>';

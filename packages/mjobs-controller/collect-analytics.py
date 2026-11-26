@@ -8,7 +8,9 @@ import json
 import math
 import os
 import re
+import secrets
 import sqlite3
+import subprocess
 import tempfile
 import time
 import urllib.request
@@ -61,6 +63,11 @@ def iso(value):
         if value is not None
         else None
     )
+
+
+def sum_tokens(rows, key):
+    values = [row[key] for row in rows if row[key] is not None]
+    return sum(values) if values else None
 
 
 def number(value):
@@ -514,9 +521,9 @@ def assemble(cache, roster, sustain, master, quota, turns, source, now):
             "queued": state_counts.get("queued", 0),
             "reserved": state_counts.get("reserve", 0),
             "states": state_counts,
-            "inputTokens": sum(x["input"] or 0 for x in all_usage),
-            "cachedInputTokens": sum(x["cached"] or 0 for x in all_usage),
-            "outputTokens": sum(x["output"] or 0 for x in all_usage),
+            "inputTokens": sum_tokens(all_usage, "input"),
+            "cachedInputTokens": sum_tokens(all_usage, "cached"),
+            "outputTokens": sum_tokens(all_usage, "output"),
             "usageEvents": len(all_usage),
             "completedTurns": sum(a["turnsCompleted"] for a in agents),
             "medianRecentTurnSeconds": percentile(durations, 0.5),
@@ -559,7 +566,7 @@ def assemble(cache, roster, sustain, master, quota, turns, source, now):
         "models": sorted(
             model_totals.values(), key=lambda x: x["input"] + x["output"], reverse=True
         ),
-        "tokenSeries": token_series,
+        "tokenSeries": token_series if all_usage else [],
         "notes": [
             "Reserved capacity is not executing activity. Queued start times are estimates, not promises.",
             "Tokens measure resource use, not accepted productivity. Maintenance drafts still require review.",
@@ -650,15 +657,46 @@ def collect_with_status(root, publish, home):
     return result
 
 
+def publish_desktop_activity(publish, command, slice_key):
+    # Desktop is an independent project observer and can be available when AO is offline.
+    report = {"project_id": "mjobs", "status": "unavailable"}
+    try:
+        result = subprocess.run(
+            command, capture_output=True, check=True, timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            env={**os.environ, "FLEET_ACTIVITY_SLICE_KEY": slice_key},
+        )
+        if len(result.stdout) > 65536:
+            raise ValueError("Project observation too large")
+        projected = json.loads(result.stdout)
+        if projected.get("project_id") == "mjobs" and projected.get("status") in {
+            "fresh", "stale", "unavailable",
+        }:
+            report = projected
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        pass
+    try:
+        atomic_json(publish / "desktop-activity.json", {
+            "schema_version": 1, "exported_at": iso(time.time()), "projects": [report],
+        })
+        return report["status"]
+    except OSError:
+        return "publication_unavailable"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root", type=Path, required=True)
     p.add_argument("--publish", type=Path, required=True)
     p.add_argument("--loop", action="store_true")
+    p.add_argument("--desktop-projector", nargs=2, metavar=("NODE", "SCRIPT"))
     a = p.parse_args()
+    slice_key = secrets.token_hex(32) if a.desktop_projector else None
     while True:
         start = time.monotonic()
         result = collect_with_status(a.root, a.publish, Path.home())
+        if a.desktop_projector:
+            result["desktopStatus"] = publish_desktop_activity(a.publish, a.desktop_projector, slice_key)
         print(json.dumps(result), flush=True)
         if not a.loop:
             return 0 if result["ok"] else 1

@@ -8,7 +8,7 @@ function fixture(){
   const mission={available:true,original:{pass:1,total:3,partial:1,notRun:1},reference:{pass:0,total:1,partial:0,notRun:1},
     areas:[{name:'Applications',pass:1,total:3,partial:1}],priorities:[],releaseReadiness:'PARTIAL',githubSynced:false};
   const document={activeElement:null,getElementById:id=>{if(!roots.has(id))roots.set(id,node('div'));return roots.get(id);},
-    createElement:node,querySelector:()=>null,querySelectorAll:()=>[]};
+    createElement:node,addEventListener(){},querySelector:()=>null,querySelectorAll:()=>[]};
   function node(tag){return {tag,children:[],dataset:{},className:'',open:false,handlers:{},textContent:'',
     append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;},
     addEventListener(name,fn){this.handlers[name]=fn;},setAttribute(){},focus(){document.activeElement=this;},
@@ -22,7 +22,7 @@ function fixture(){
     },querySelector(selector){return this.querySelectorAll(selector)[0]||null;}};}
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../public/workspace.js'),'utf8'),{
     document,location:{hostname:'127.0.0.1'},AbortSignal,
-    setInterval:(fn,delay)=>timers.set(delay,fn),fetch:async(url,options)=>{
+    setInterval:(fn,delay)=>{if(!timers.has(delay))timers.set(delay,fn);},fetch:async(url,options)=>{
       calls.push({url,options});return {ok:true,json:async()=>url==='/api/projects'?{projects}:mission};
     }
   });

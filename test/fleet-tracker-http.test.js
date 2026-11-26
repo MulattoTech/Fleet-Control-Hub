@@ -62,8 +62,10 @@ test('Fleet Tracker opts into the existing owner gate and has read-only project-
     assert.equal(home.headers.location, ROOT + '?project=mjobs');
     assert.equal((await request(server, '/controls/')).status, 200);
     const grafana = await request(server, '/mission-control/grafana/');
-    assert.equal(grafana.status,308);
-    assert.equal(grafana.headers.location,'https://m-techlabs.com/mission-control/grafana/');
+    assert.equal(grafana.status,302);
+    assert.equal(grafana.headers.location,'http://127.0.0.1:18731/mission-control/grafana/d/fleet-atlas/fleet-atlas');
+    const remoteGrafana=await request(server, '/mission-control/grafana/', {host:remote.hostname, token:'owner-fixture'});
+    assert.equal(remoteGrafana.headers.location,'https://m-techlabs.com/mission-control/grafana/d/fleet-atlas/fleet-atlas');
     const projects = JSON.parse((await request(server, api)).body).projects;
     assert.deepEqual(projects.map(p => p.project_id), ['babytracker','mjobs']);
     assert.equal((await request(server, `${api}/unknown`)).status, 404);

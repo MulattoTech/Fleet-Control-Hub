@@ -10,6 +10,12 @@ try {
  if(!$owned){exit 0}
  New-Item -ItemType Directory -Force -Path (Join-Path $Root 'telemetry'),$Publish|Out-Null
  $env:PYTHONUTF8='1'
- & $python $script --root $Root --publish $Publish --loop *> (Join-Path $Root 'telemetry\collector.log')
+ $node=Join-Path $env:ProgramFiles 'nodejs\node.exe'
+ $projector=Join-Path $Root 'project-desktop-activity.js'
+ $desktopArguments=@()
+ if((Test-Path -LiteralPath $node) -and (Test-Path -LiteralPath $projector)){
+  $desktopArguments=@('--desktop-projector',$node,$projector)
+ }
+ & $python $script --root $Root --publish $Publish --loop @desktopArguments *> (Join-Path $Root 'telemetry\collector.log')
  exit $LASTEXITCODE
 } finally {if($owned){$mutex.ReleaseMutex()};$mutex.Dispose()}

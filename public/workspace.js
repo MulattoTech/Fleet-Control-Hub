@@ -78,7 +78,8 @@
       holder.replaceChildren();areaHolder.replaceChildren();
       if(!data.available){$('mission-freshness').textContent='Offline / not verified';$('mission-warning').textContent=data.reason||'Mission Control is unavailable. No acceptance counts are inferred.';return;}
       for(const [label,row] of [['Original acceptance',data.original],['Reference gaps',data.reference]]){
-        holder.append(metric(label,row.pass+' / '+row.total+' PASS',row.partial+' partial · '+row.notRun+' not run'));
+        const percent=row.total>0?new Intl.NumberFormat(undefined,{style:'percent',maximumFractionDigits:1}).format(row.pass/row.total):'Unavailable';
+        holder.append(metric(label,row.total>0?percent+' complete':percent,row.pass+' / '+row.total+' PASS · '+row.partial+' partial · '+row.notRun+' not run'));
       }
       const p1=Array.isArray(data.priorities)?data.priorities.find(p=>p.name==='P1'):null;
       if(p1)holder.append(metric('P1 requirements',p1.pass+' / '+p1.total+' PASS',p1.partial+' partial · '+p1.notRun+' not run'));
@@ -174,11 +175,67 @@
     }finally{loadingDelivery=false;}
   }
 
+  let loadingActivity=false;
+  async function readActivity(path){
+    const response=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(5000)});
+    if(!response.ok)throw Error('Activity source unavailable');
+    return response.json();
+  }
+
+  function isRecent(timestamp,maxAgeMs){
+    const age=Date.now()-Date.parse(timestamp);
+    return age>=-10000&&age<=maxAgeMs;
+  }
+
+  async function refreshActivity(){
+    const holder=$('observability-metrics'),status=$('observability-freshness');
+    if(!holder||loadingActivity)return;
+    loadingActivity=true;
+    try{
+      const [native,health,telemetry,desktop]=await Promise.allSettled([
+        readActivity('/fleet/api/state'),
+        readActivity('/mission-control/analytics/collector-status.json'),
+        readActivity('/mission-control/analytics/analytics.json'),
+        readActivity('/mission-control/analytics/desktop-activity.json')
+      ]);
+      holder.replaceChildren();
+      const freshNative=native.value?.offline!==true&&isRecent(native.value?.timestamp,30000);
+      const roster=freshNative?native.value.summary:null;
+      const hasRoster=[roster?.working,roster?.total].every(n=>Number.isSafeInteger(n)&&n>=0)&&roster.working<=roster.total;
+      const sample=telemetry.value;
+      const receipt=health.value;
+      const liveSample=receipt?.available===true&&receipt.reasonCode==='OK'&&
+        isRecent(receipt.checkedAt,90000)&&sample?.generatedAt===receipt.lastSuccessAt&&isRecent(sample?.generatedAt,90000);
+      const counts=liveSample?sample.summary:null;
+      const observedRoster=counts?{executing:counts.executing,total:counts.agents}:
+        hasRoster?{executing:roster.working,total:roster.total}:null;
+      const activity=Array.isArray(desktop.value?.projects)?desktop.value.projects.find(row=>row?.project_id==='mjobs'):null;
+      const liveDesktop=activity?.status==='fresh'&&isRecent(desktop.value.exported_at,90000)&&
+        isRecent(activity.observed_at,60000)?activity:null;
+      const format=n=>Number.isSafeInteger(n)&&n>=0?n.toLocaleString():'Unavailable';
+      holder.append(
+        metric('AO agents executing',observedRoster?format(observedRoster.executing)+' / '+format(observedRoster.total):'Unavailable',
+          counts?'MJobs native collector':'MJobs native roster'),
+        metric('Completed AO turns',format(counts?.completedTurns),'Last 24 hours'),
+        metric('AO output tokens',format(counts?.outputTokens),'Recorded usage · last 24 hours'),
+        metric('Recent Codex sessions',format(liveDesktop?.counts?.session_count),'MJobs workspace observations'),
+        metric('Observed Codex output tokens',format(liveDesktop?.observed_output_tokens),'Sampled sessions · may overlap AO usage')
+      );
+      const tracker=$('tracker-link');
+      if(tracker)tracker.hidden=health.status!=='fulfilled'&&desktop.status!=='fulfilled';
+      const latest=liveSample?sample.generatedAt:hasRoster?native.value.timestamp:null;
+      status.textContent=latest?'Observed '+new Date(latest).toLocaleTimeString():'AO source unavailable';
+    }finally{loadingActivity=false;}
+  }
+
   const babyNav=document.querySelector('aside nav a[href="http://127.0.0.1:4319/"]');
   if(babyNav){babyNav.href='/babytracker/';babyNav.classList.remove('local-only');}
   if(!isLocal)document.querySelectorAll('.local-only').forEach(n=>{n.hidden=true;});
   $('add-project-form').addEventListener('submit',registerProject);
-  $('refresh').addEventListener('click',()=>{refreshProjects();refreshMission();refreshDevelopment();refreshDelivery();});
-  refreshProjects();refreshMission();refreshDevelopment();refreshDelivery();
+  if(!isLocal)document.querySelectorAll('.remote-only').forEach(n=>{n.hidden=false;});
+  $('refresh').addEventListener('click',()=>{refreshProjects();refreshMission();refreshDevelopment();refreshDelivery();refreshActivity();});
+  refreshProjects();refreshMission();refreshDevelopment();refreshDelivery();refreshActivity();
   setInterval(refreshProjects,15000);setInterval(refreshMission,5000);setInterval(refreshDevelopment,12000);setInterval(refreshDelivery,30000);
+  setInterval(()=>{if(!document.hidden)refreshActivity();},15000);
+  if($('observability-metrics'))document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshActivity();});
 })();

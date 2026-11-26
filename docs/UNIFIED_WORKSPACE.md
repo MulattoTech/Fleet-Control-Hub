@@ -8,7 +8,7 @@
 | MJobs native Fleet | `127.0.0.1:4320/fleet/` | `fleet.m-techlabs.com/fleet/` | Native MJobs controller embedded in Hub 4320; no independent HTTP service |
 | BabyTracker native Fleet | `127.0.0.1:4319/` or `127.0.0.1:4320/babytracker/` | `fleet.m-techlabs.com/babytracker/` (owner Access) | BabyTracker controller only |
 | Mission evidence API | `127.0.0.1:18726/` (separate optional operator tool) | `m-techlabs.com/mission-control/` reports read-only status | Verified Mission supervisor; Hub acceptance reads canonical matrices itself |
-| Fleet Atlas / Grafana | `127.0.0.1:20800/mission-control/analytics/` / `127.0.0.1:18731/mission-control/grafana/` | `m-techlabs.com/mission-control/analytics/` / `.../grafana/` | Sanitized analytics, no fleet commands |
+| Fleet Tracker / Grafana | `127.0.0.1:4320/mission-control/analytics/` and the Grafana drill-down from Fleet Overview | Fleet Tracker on the authenticated Hub and Grafana under `m-techlabs.com/mission-control/grafana/` | Sanitized analytics, read-only |
 
 The return-to-overview link stays visible on native Fleet desktop and mobile
 views. Native MJobs assets and allowlisted controls now execute inside the
@@ -42,6 +42,15 @@ Checkout synchronization compares the checkout that produced the snapshot,
 not an unrelated local main ref. Even a matching commit is labelled as a local
 working-tree snapshot, not proof of published acceptance. Expanded requirement
 areas and workspace disclosures stay open across refreshes.
+
+The existing Windows analytics task reads the MJobs roster from
+`4320/fleet/api/` and publishes native turns and usage to Atlas and Grafana.
+The same task samples the read-only MJobs Codex observer on `18726` and
+publishes a timestamped projection of project activity. Observer output tokens
+cover the sampled sessions and can overlap AO usage. Keep an old cache intact
+if its source identity changes, then start a separate cache from the current
+AO database after verifying its identity. Missing native usage appears as
+unavailable.
 
 ## Safe expansion
 

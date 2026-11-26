@@ -339,9 +339,11 @@ desktop_counts = panel(
             ("counts.session_count", "Sessions", "number"),
             ("counts.active_process_count", "Active processes", "number"),
             ("counts.workspace_count", "Workspaces", "number"),
+            ("counts.changed_file_count", "Changed files in observed workspaces", "number"),
+            ("observed_output_tokens", "Output tokens across observed Codex sessions", "number"),
         ],
     ),
-    description="Counts appear only for fresh observations. An expired or unavailable source leaves the count cells empty. Recorded zeroes remain visible.",
+    description="Counts appear only for fresh observations. An expired or unavailable source leaves the count cells empty. Recorded zeroes remain visible. Token counts cover the observer's sampled sessions and can overlap native AO usage.",
 )
 for item in PANELS:
     if item["gridPos"]["y"] >= 3:
@@ -412,6 +414,11 @@ panel(
     ),
     description="Recent slice activity from fresh project observations. Slice labels are temporary and carry no session identifiers.",
 )
+for item in PANELS:
+    if item["gridPos"]["y"] >= 12:
+        item["gridPos"]["y"] += 13
+desktop_counts["gridPos"]["y"] = 12
+desktop_status["gridPos"]["y"] = 19
 PANELS.sort(key=lambda item: (item["gridPos"]["y"], item["gridPos"]["x"]))
 # Provision a portable placeholder. The existing observer refreshes the choices
 # only after validating a live native source for this installation.

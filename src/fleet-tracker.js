@@ -20,7 +20,11 @@ const ASSETS = new Map([
 ]);
 const ASSET_ROOT = path.join(__dirname, '..', 'packages', 'mjobs-controller', 'remote', 'public', 'analytics');
 const execFileAsync = promisify(execFile);
-const TELEMETRY_FILES = new Map([['analytics.json', 2_000_000], ['collector-status.json', 4096]]);
+const TELEMETRY_FILES = new Map([
+  ['analytics.json', 2_000_000],
+  ['collector-status.json', 4096],
+  ['desktop-activity.json', 65_536],
+]);
 
 // This is the existing sanitized publication directory, never an AO state root.
 function createTelemetryReader(root = process.env.FLEET_TRACKER_ANALYTICS_ROOT ||
@@ -38,6 +42,7 @@ function createTelemetryReader(root = process.env.FLEET_TRACKER_ANALYTICS_ROOT |
       if (bytesRead > limit) return null;
       const value = JSON.parse(buffer.subarray(0, bytesRead).toString('utf8'));
       if (name === 'analytics.json' && (value?.schemaVersion !== 1 || !Array.isArray(value.agents) || !value.summary)) return null;
+      if (name === 'desktop-activity.json' && (value?.schema_version !== 1 || !Array.isArray(value.projects))) return null;
       return value;
     } catch { return null; }
     finally { await file?.close(); }

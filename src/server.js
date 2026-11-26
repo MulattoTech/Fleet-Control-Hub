@@ -39,12 +39,17 @@ function makeServer({adapters=createAdapters(),services=createServiceLaunchpad()
       if(url.pathname==='/babytracker'||url.pathname.startsWith('/babytracker/'))
         return await babyTrackerBridge(req,res,{url,publicOrigin:remoteRequest?'https://'+remote.hostname:'http://'+host});
       if(req.method==='GET') {
-        if(url.pathname==='/' || url.pathname==='/controls') {
-          res.writeHead(308, {Location:(url.pathname==='/'?'/mission-control/analytics/':'/controls/')+url.search});
+        if(url.pathname==='/' && (url.searchParams.has('project')||url.searchParams.has('repository'))) {
+          res.writeHead(308, {Location:'/mission-control/analytics/'+url.search});
+          return res.end();
+        }
+        if(url.pathname==='/controls') {
+          res.writeHead(308, {Location:'/controls/'+url.search});
           return res.end();
         }
         if(url.pathname==='/mission-control/grafana/' || url.pathname==='/mission-control/grafana') {
-          res.writeHead(308, {Location:'https://m-techlabs.com/mission-control/grafana/'});
+          const origin=remoteRequest?'https://m-techlabs.com':'http://127.0.0.1:18731';
+          res.writeHead(302, {Location:origin+'/mission-control/grafana/d/fleet-atlas/fleet-atlas'});
           return res.end();
         }
         if(url.pathname==='/controls/') {

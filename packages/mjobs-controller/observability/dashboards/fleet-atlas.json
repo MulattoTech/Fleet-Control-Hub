@@ -520,13 +520,249 @@
       }
     },
     {
+      "id": 21,
+      "title": "Codex Desktop activity \u00b7 fresh project counts",
+      "description": "Counts appear only for fresh observations. An expired or unavailable source leaves the count cells empty. Recorded zeroes remain visible. Token counts cover the observer's sampled sessions and can overlap native AO usage.",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 7
+      },
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "fleet-native"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "fleet-native"
+          },
+          "type": "json",
+          "source": "url",
+          "url": "http://fleet-analytics-data:8080/desktop-activity.json",
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          },
+          "parser": "backend",
+          "format": "table",
+          "root_selector": "($now := $millis(); $valid := $type(schema_version) = 'number' and schema_version = 1; $export := $type(exported_at) = 'string' ? exported_at : null; $feedAge := $export ? $now - $toMillis($export) : 90001; $ageMs := function($row) { $type($row.observed_at) = 'string' ? $now - $toMillis($row.observed_at) : 90001 }; $fresh := function($row) { ($age := $ageMs($row); $row.status = 'fresh' and $feedAge >= -10000 and $feedAge <= 90000 and $type($row.max_age_seconds) = 'number' and $row.max_age_seconds >= 0 and $row.max_age_seconds <= 90 and $age >= -10000 and $age <= $row.max_age_seconds * 1000) }; $rows := $valid ? projects.($row := $; $merge([$row, { 'status': $row.status = 'unavailable' ? 'unavailable' : $fresh($row) ? 'fresh' : 'stale', 'exported_at': $export, 'age_seconds': $type($row.observed_at) = 'string' ? $floor($ageMs($row) / 1000) : null }])) : []; $live := $rows[status = 'fresh']; $count($live) > 0 ? [$live] : [{'status':'stale_or_unavailable'}])",
+          "columns": [
+            {
+              "selector": "project_id",
+              "text": "Project",
+              "type": "string"
+            },
+            {
+              "selector": "source",
+              "text": "Source",
+              "type": "string"
+            },
+            {
+              "selector": "status",
+              "text": "Source status",
+              "type": "string"
+            },
+            {
+              "selector": "exported_at",
+              "text": "Feed exported",
+              "type": "timestamp"
+            },
+            {
+              "selector": "observed_at",
+              "text": "Observed at",
+              "type": "timestamp"
+            },
+            {
+              "selector": "latest_activity_utc",
+              "text": "Latest activity",
+              "type": "timestamp"
+            },
+            {
+              "selector": "age_seconds",
+              "text": "Age (seconds)",
+              "type": "number"
+            },
+            {
+              "selector": "coverage_partial",
+              "text": "Coverage partial",
+              "type": "boolean"
+            },
+            {
+              "selector": "counts.session_count",
+              "text": "Sessions",
+              "type": "number"
+            },
+            {
+              "selector": "counts.active_process_count",
+              "text": "Active processes",
+              "type": "number"
+            },
+            {
+              "selector": "counts.workspace_count",
+              "text": "Workspaces",
+              "type": "number"
+            },
+            {
+              "selector": "counts.changed_file_count",
+              "text": "Changed files in observed workspaces",
+              "type": "number"
+            },
+            {
+              "selector": "observed_output_tokens",
+              "text": "Output tokens across observed Codex sessions",
+              "type": "number"
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#8bbcff",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": []
+      }
+    },
+    {
+      "id": 20,
+      "title": "Codex Desktop activity \u00b7 source status",
+      "description": "Shows the project, collector and observation together. Freshness is evaluated when Grafana reads the export.",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 24,
+        "h": 6
+      },
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "fleet-native"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "fleet-native"
+          },
+          "type": "json",
+          "source": "url",
+          "url": "http://fleet-analytics-data:8080/desktop-activity.json",
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          },
+          "parser": "backend",
+          "format": "table",
+          "root_selector": "($now := $millis(); $valid := $type(schema_version) = 'number' and schema_version = 1; $export := $type(exported_at) = 'string' ? exported_at : null; $feedAge := $export ? $now - $toMillis($export) : 90001; $ageMs := function($row) { $type($row.observed_at) = 'string' ? $now - $toMillis($row.observed_at) : 90001 }; $fresh := function($row) { ($age := $ageMs($row); $row.status = 'fresh' and $feedAge >= -10000 and $feedAge <= 90000 and $type($row.max_age_seconds) = 'number' and $row.max_age_seconds >= 0 and $row.max_age_seconds <= 90 and $age >= -10000 and $age <= $row.max_age_seconds * 1000) }; $rows := $valid ? projects.($row := $; $merge([$row, { 'status': $row.status = 'unavailable' ? 'unavailable' : $fresh($row) ? 'fresh' : 'stale', 'exported_at': $export, 'age_seconds': $type($row.observed_at) = 'string' ? $floor($ageMs($row) / 1000) : null }])) : []; $count($rows) > 0 ? [$rows] : [{'status':'unavailable'}])",
+          "columns": [
+            {
+              "selector": "project_id",
+              "text": "Project",
+              "type": "string"
+            },
+            {
+              "selector": "source",
+              "text": "Source",
+              "type": "string"
+            },
+            {
+              "selector": "status",
+              "text": "Source status",
+              "type": "string"
+            },
+            {
+              "selector": "exported_at",
+              "text": "Feed exported",
+              "type": "timestamp"
+            },
+            {
+              "selector": "observed_at",
+              "text": "Observed at",
+              "type": "timestamp"
+            },
+            {
+              "selector": "latest_activity_utc",
+              "text": "Latest activity",
+              "type": "timestamp"
+            },
+            {
+              "selector": "age_seconds",
+              "text": "Age (seconds)",
+              "type": "number"
+            },
+            {
+              "selector": "max_age_seconds",
+              "text": "Freshness limit (seconds)",
+              "type": "number"
+            },
+            {
+              "selector": "coverage_partial",
+              "text": "Coverage partial",
+              "type": "boolean"
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#8bbcff",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": []
+      }
+    },
+    {
       "id": 6,
       "title": "Output-token flow \u00b7 15-minute buckets",
       "description": "Native reported usage. The underlying feed is a rolling 24-hour window.",
       "type": "timeseries",
       "gridPos": {
         "x": 0,
-        "y": 12,
+        "y": 25,
         "w": 16,
         "h": 8
       },
@@ -609,7 +845,7 @@
       "type": "barchart",
       "gridPos": {
         "x": 16,
-        "y": 12,
+        "y": 25,
         "w": 8,
         "h": 8
       },
@@ -686,7 +922,7 @@
       "type": "stat",
       "gridPos": {
         "x": 0,
-        "y": 20,
+        "y": 33,
         "w": 6,
         "h": 4
       },
@@ -762,7 +998,7 @@
       "type": "stat",
       "gridPos": {
         "x": 6,
-        "y": 20,
+        "y": 33,
         "w": 6,
         "h": 4
       },
@@ -838,7 +1074,7 @@
       "type": "stat",
       "gridPos": {
         "x": 12,
-        "y": 20,
+        "y": 33,
         "w": 6,
         "h": 4
       },
@@ -914,7 +1150,7 @@
       "type": "stat",
       "gridPos": {
         "x": 18,
-        "y": 20,
+        "y": 33,
         "w": 6,
         "h": 4
       },
@@ -990,7 +1226,7 @@
       "type": "table",
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 37,
         "w": 24,
         "h": 10
       },
@@ -1088,7 +1324,7 @@
       "type": "stat",
       "gridPos": {
         "x": 0,
-        "y": 34,
+        "y": 47,
         "w": 6,
         "h": 4
       },
@@ -1164,7 +1400,7 @@
       "type": "stat",
       "gridPos": {
         "x": 6,
-        "y": 34,
+        "y": 47,
         "w": 6,
         "h": 4
       },
@@ -1240,7 +1476,7 @@
       "type": "stat",
       "gridPos": {
         "x": 12,
-        "y": 34,
+        "y": 47,
         "w": 6,
         "h": 4
       },
@@ -1316,7 +1552,7 @@
       "type": "stat",
       "gridPos": {
         "x": 18,
-        "y": 34,
+        "y": 47,
         "w": 6,
         "h": 4
       },
@@ -1392,7 +1628,7 @@
       "type": "state-timeline",
       "gridPos": {
         "x": 0,
-        "y": 38,
+        "y": 51,
         "w": 24,
         "h": 7
       },
@@ -1458,7 +1694,7 @@
       "type": "table",
       "gridPos": {
         "x": 0,
-        "y": 45,
+        "y": 58,
         "w": 24,
         "h": 10
       },
@@ -1561,7 +1797,7 @@
       "type": "table",
       "gridPos": {
         "x": 0,
-        "y": 55,
+        "y": 68,
         "w": 24,
         "h": 5
       },
@@ -1638,239 +1874,13 @@
       }
     },
     {
-      "id": 20,
-      "title": "Codex Desktop activity \u00b7 source status",
-      "description": "Shows the project, collector and observation together. Freshness is evaluated when Grafana reads the export.",
-      "type": "table",
-      "gridPos": {
-        "x": 0,
-        "y": 60,
-        "w": 24,
-        "h": 6
-      },
-      "datasource": {
-        "type": "yesoreyeram-infinity-datasource",
-        "uid": "fleet-native"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "yesoreyeram-infinity-datasource",
-            "uid": "fleet-native"
-          },
-          "type": "json",
-          "source": "url",
-          "url": "http://fleet-analytics-data:8080/desktop-activity.json",
-          "url_options": {
-            "method": "GET",
-            "data": ""
-          },
-          "parser": "backend",
-          "format": "table",
-          "root_selector": "($now := $millis(); $valid := $type(schema_version) = 'number' and schema_version = 1; $export := $type(exported_at) = 'string' ? exported_at : null; $feedAge := $export ? $now - $toMillis($export) : 90001; $ageMs := function($row) { $type($row.observed_at) = 'string' ? $now - $toMillis($row.observed_at) : 90001 }; $fresh := function($row) { ($age := $ageMs($row); $row.status = 'fresh' and $feedAge >= -10000 and $feedAge <= 90000 and $type($row.max_age_seconds) = 'number' and $row.max_age_seconds >= 0 and $row.max_age_seconds <= 90 and $age >= -10000 and $age <= $row.max_age_seconds * 1000) }; $rows := $valid ? projects.($row := $; $merge([$row, { 'status': $row.status = 'unavailable' ? 'unavailable' : $fresh($row) ? 'fresh' : 'stale', 'exported_at': $export, 'age_seconds': $type($row.observed_at) = 'string' ? $floor($ageMs($row) / 1000) : null }])) : []; $count($rows) > 0 ? [$rows] : [{'status':'unavailable'}])",
-          "columns": [
-            {
-              "selector": "project_id",
-              "text": "Project",
-              "type": "string"
-            },
-            {
-              "selector": "source",
-              "text": "Source",
-              "type": "string"
-            },
-            {
-              "selector": "status",
-              "text": "Source status",
-              "type": "string"
-            },
-            {
-              "selector": "exported_at",
-              "text": "Feed exported",
-              "type": "timestamp"
-            },
-            {
-              "selector": "observed_at",
-              "text": "Observed at",
-              "type": "timestamp"
-            },
-            {
-              "selector": "latest_activity_utc",
-              "text": "Latest activity",
-              "type": "timestamp"
-            },
-            {
-              "selector": "age_seconds",
-              "text": "Age (seconds)",
-              "type": "number"
-            },
-            {
-              "selector": "max_age_seconds",
-              "text": "Freshness limit (seconds)",
-              "type": "number"
-            },
-            {
-              "selector": "coverage_partial",
-              "text": "Coverage partial",
-              "type": "boolean"
-            }
-          ]
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#8bbcff",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm",
-        "footer": {
-          "show": false
-        },
-        "sortBy": []
-      }
-    },
-    {
-      "id": 21,
-      "title": "Codex Desktop activity \u00b7 fresh project counts",
-      "description": "Counts appear only for fresh observations. An expired or unavailable source leaves the count cells empty. Recorded zeroes remain visible.",
-      "type": "table",
-      "gridPos": {
-        "x": 0,
-        "y": 66,
-        "w": 24,
-        "h": 7
-      },
-      "datasource": {
-        "type": "yesoreyeram-infinity-datasource",
-        "uid": "fleet-native"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "yesoreyeram-infinity-datasource",
-            "uid": "fleet-native"
-          },
-          "type": "json",
-          "source": "url",
-          "url": "http://fleet-analytics-data:8080/desktop-activity.json",
-          "url_options": {
-            "method": "GET",
-            "data": ""
-          },
-          "parser": "backend",
-          "format": "table",
-          "root_selector": "($now := $millis(); $valid := $type(schema_version) = 'number' and schema_version = 1; $export := $type(exported_at) = 'string' ? exported_at : null; $feedAge := $export ? $now - $toMillis($export) : 90001; $ageMs := function($row) { $type($row.observed_at) = 'string' ? $now - $toMillis($row.observed_at) : 90001 }; $fresh := function($row) { ($age := $ageMs($row); $row.status = 'fresh' and $feedAge >= -10000 and $feedAge <= 90000 and $type($row.max_age_seconds) = 'number' and $row.max_age_seconds >= 0 and $row.max_age_seconds <= 90 and $age >= -10000 and $age <= $row.max_age_seconds * 1000) }; $rows := $valid ? projects.($row := $; $merge([$row, { 'status': $row.status = 'unavailable' ? 'unavailable' : $fresh($row) ? 'fresh' : 'stale', 'exported_at': $export, 'age_seconds': $type($row.observed_at) = 'string' ? $floor($ageMs($row) / 1000) : null }])) : []; $live := $rows[status = 'fresh']; $count($live) > 0 ? [$live] : [{'status':'stale_or_unavailable'}])",
-          "columns": [
-            {
-              "selector": "project_id",
-              "text": "Project",
-              "type": "string"
-            },
-            {
-              "selector": "source",
-              "text": "Source",
-              "type": "string"
-            },
-            {
-              "selector": "status",
-              "text": "Source status",
-              "type": "string"
-            },
-            {
-              "selector": "exported_at",
-              "text": "Feed exported",
-              "type": "timestamp"
-            },
-            {
-              "selector": "observed_at",
-              "text": "Observed at",
-              "type": "timestamp"
-            },
-            {
-              "selector": "latest_activity_utc",
-              "text": "Latest activity",
-              "type": "timestamp"
-            },
-            {
-              "selector": "age_seconds",
-              "text": "Age (seconds)",
-              "type": "number"
-            },
-            {
-              "selector": "coverage_partial",
-              "text": "Coverage partial",
-              "type": "boolean"
-            },
-            {
-              "selector": "counts.session_count",
-              "text": "Sessions",
-              "type": "number"
-            },
-            {
-              "selector": "counts.active_process_count",
-              "text": "Active processes",
-              "type": "number"
-            },
-            {
-              "selector": "counts.workspace_count",
-              "text": "Workspaces",
-              "type": "number"
-            }
-          ]
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#8bbcff",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm",
-        "footer": {
-          "show": false
-        },
-        "sortBy": []
-      }
-    },
-    {
       "id": 23,
       "title": "Codex Desktop activity \u00b7 recent slices",
       "description": "Recent slice activity from fresh project observations. Slice labels are temporary and carry no session identifiers.",
       "type": "table",
       "gridPos": {
         "x": 0,
-        "y": 73,
+        "y": 86,
         "w": 24,
         "h": 8
       },

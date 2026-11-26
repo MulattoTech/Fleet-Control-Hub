@@ -3,6 +3,8 @@ $source=$PSScriptRoot
 $root='C:\Tools\AO-Fleet-Control';$publish='C:\Tools\Dev\MTechLabs-Hub\site\mission-control\analytics'
 New-Item -ItemType Directory -Force -Path "$root\telemetry",$publish|Out-Null
 foreach($name in @('collect-analytics.py','Start-Fleet-Analytics.ps1','Start-Fleet-Analytics.vbs')){if([IO.Path]::GetFullPath((Join-Path $source $name)) -ine [IO.Path]::GetFullPath((Join-Path $root $name))){Copy-Item (Join-Path $source $name) $root -Force}}
+$projector=Join-Path $source '..\..\src\project-desktop-activity.js'
+Copy-Item -LiteralPath $projector -Destination $root -Force
 Get-ChildItem "$source\remote\public\analytics" -File|ForEach-Object{Copy-Item $_.FullName (Join-Path $publish $_.Name) -Force}
 $existing=Get-ScheduledTask -TaskName 'MJobs Fleet - Dashboards Standard'
 $account=$existing.Principal.UserId
