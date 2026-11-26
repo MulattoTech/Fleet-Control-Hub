@@ -213,16 +213,21 @@
       const liveDesktop=activity?.status==='fresh'&&isRecent(desktop.value.exported_at,90000)&&
         isRecent(activity.observed_at,60000)?activity:null;
       const format=n=>Number.isSafeInteger(n)&&n>=0?n.toLocaleString():'Unavailable';
-      holder.append(
-        metric('AO agents executing',observedRoster?format(observedRoster.executing)+' / '+format(observedRoster.total):'Unavailable',
-          counts?'MJobs native collector':'MJobs native roster'),
-        metric('Completed AO turns',format(counts?.completedTurns),'Last 24 hours'),
-        metric('AO output tokens',format(counts?.outputTokens),'Recorded usage · last 24 hours'),
-        metric('Recent Codex sessions',format(liveDesktop?.counts?.session_count),'MJobs workspace observations'),
-        metric('Observed Codex output tokens',format(liveDesktop?.observed_output_tokens),'Sampled sessions · may overlap AO usage')
-      );
+      holder.append(metric('AO agents executing',observedRoster?format(observedRoster.executing)+' / '+format(observedRoster.total):'Unavailable',
+        counts?'MJobs native collector':'MJobs native roster'));
+      const trackerAvailable=[health,telemetry,desktop].some(result=>result.status==='fulfilled');
+      if(trackerAvailable){
+        holder.append(
+          metric('Completed AO turns',format(counts?.completedTurns),'Last 24 hours'),
+          metric('AO output tokens',format(counts?.outputTokens),'Recorded usage · last 24 hours'),
+          metric('Recent Codex sessions',format(liveDesktop?.counts?.session_count),'MJobs workspace observations'),
+          metric('Observed Codex output tokens',format(liveDesktop?.observed_output_tokens),'Sampled sessions · may overlap AO usage')
+        );
+      }
       const tracker=$('tracker-link');
-      if(tracker)tracker.hidden=health.status!=='fulfilled'&&desktop.status!=='fulfilled';
+      tracker.hidden=!trackerAvailable&&!isLocal;
+      tracker.href=trackerAvailable?'/mission-control/analytics/#overview':'http://127.0.0.1:20800/mission-control/analytics/';
+      tracker.textContent=trackerAvailable?'Fleet Tracker':'Live Fleet Atlas';
       const latest=liveSample?sample.generatedAt:hasRoster?native.value.timestamp:null;
       status.textContent=latest?'Observed '+new Date(latest).toLocaleTimeString():'AO source unavailable';
     }finally{loadingActivity=false;}
