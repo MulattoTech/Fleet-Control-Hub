@@ -1,0 +1,19 @@
+{
+  "name": "@mtechlabs/orchestration-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Capability-gated orchestration MCP and non-destructive migration bridge",
+  "engines": { "node": ">=24.0.0" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "start": "node src/main.mjs serve",
+    "stdio": "node src/main.mjs stdio"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "@modelcontextprotocol/node": "2.1.2",
+    "zod": "4.6.7"
+  }
+}

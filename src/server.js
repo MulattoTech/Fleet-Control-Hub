@@ -14,13 +14,14 @@ const {createMissionStatus}=require('./mission-status');
 const {createGitHubDelivery}=require('./github-delivery');
 const {createMJobsDevelopment,defaultHistoryFile}=require('./mjobs-development');
 const {createFleetTracker,isTrackerPath}=require('./fleet-tracker');
+const {createOrchestrationBridge}=require('./orchestration-bridge');
 const root=path.join(__dirname,'..','public');
 
-function makeServer({adapters=createAdapters(),services=createServiceLaunchpad(),parity=createParityTracker(),nativeFleetBridge=createNativeFleetBridge(),babyTrackerBridge=createBabyTrackerBridge(),registry=createProjectRegistry(),mission=createMissionStatus(),delivery=createGitHubDelivery(),development=createMJobsDevelopment({historyFile:null}),tracker=createFleetTracker({mission}),port=Number(process.env.FLEET_HUB_PORT||4320),remote=configuredRemote(),verifyRemote=remote?createRemoteAuth(remote):null}={}) {
+function makeServer({adapters=createAdapters(),services=createServiceLaunchpad(),parity=createParityTracker(),nativeFleetBridge=createNativeFleetBridge(),babyTrackerBridge=createBabyTrackerBridge(),registry=createProjectRegistry(),mission=createMissionStatus(),delivery=createGitHubDelivery(),development=createMJobsDevelopment({historyFile:null}),tracker=createFleetTracker({mission}),orchestration=createOrchestrationBridge(),port=Number(process.env.FLEET_HUB_PORT||4320),remote=configuredRemote(),verifyRemote=remote?createRemoteAuth(remote):null}={}) {
   if(!Number.isInteger(port)||port<1||port>65535)throw Error('Invalid port');
   const token=randomBytes(32).toString('hex');
   const serviceNonces=new Map();
-  const files={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/parity.js':['parity.js','text/javascript; charset=utf-8'],'/parity.css':['parity.css','text/css; charset=utf-8'],'/workspace.js':['workspace.js','text/javascript; charset=utf-8']};
+  const files={'/orchestration/':['orchestration.html','text/html; charset=utf-8'],'/orchestration.js':['orchestration.js','text/javascript; charset=utf-8'],'/orchestration.css':['orchestration.css','text/css; charset=utf-8'],'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/parity.js':['parity.js','text/javascript; charset=utf-8'],'/parity.css':['parity.css','text/css; charset=utf-8'],'/workspace.js':['workspace.js','text/javascript; charset=utf-8']};
   const server=http.createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
@@ -39,6 +40,12 @@ function makeServer({adapters=createAdapters(),services=createServiceLaunchpad()
       if(url.pathname==='/babytracker'||url.pathname.startsWith('/babytracker/'))
         return await babyTrackerBridge(req,res,{url,publicOrigin:remoteRequest?'https://'+remote.hostname:'http://'+host});
       if(req.method==='GET') {
+        if(url.pathname==='/orchestration'){res.writeHead(308,{Location:'/orchestration/'});return res.end();}
+        if(url.pathname==='/api/orchestration/status'){
+          const expectedOrigin=remoteRequest?'https://'+remote.hostname:'http://'+host;
+          if((req.headers.origin&&req.headers.origin!==expectedOrigin)||req.headers['sec-fetch-site']==='cross-site')return json(403,{error:'Same-origin read required'});
+          const status=await orchestration.status();return json(status.available?200:503,status);
+        }
         if(url.pathname==='/' && (url.searchParams.has('project')||url.searchParams.has('repository'))) {
           res.writeHead(308, {Location:'/mission-control/analytics/'+url.search});
           return res.end();

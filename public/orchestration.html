@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#101820">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Orchestration bridge · M-TechLabs Fleet Control</title>
+  <link rel="stylesheet" href="/orchestration.css">
+  <script defer src="/orchestration.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to orchestration status</a>
+  <div class="shell">
+    <header class="topbar">
+      <a class="back-link" href="/fleet/">← MJobs Fleet Control</a>
+      <span class="read-badge">Read-only status</span>
+    </header>
+    <main id="main">
+      <section class="intro">
+        <div><p class="eyebrow">M-TechLabs / Orchestration</p><h1>Migration pilot</h1><p class="lead">Source activity, Orca execution, and ownership continuity in one view.</p></div>
+        <button id="refresh" type="button">Refresh status</button>
+      </section>
+      <div id="notice" class="notice" role="status" aria-live="polite">Reading orchestration status…</div>
+      <section class="systems" aria-label="Source and target">
+        <article class="panel system">
+          <div class="panel-top"><span class="eyebrow">Current source</span><span id="source-state" class="badge">Checking</span></div>
+          <h2>Orchestrator.inc</h2><p id="source-detail" class="muted">Waiting for a current observation.</p>
+          <div class="metric"><strong id="source-count">—</strong><span>reported sessions</span></div>
+          <div id="source-counts" class="chips"></div>
+        </article>
+        <article class="panel system">
+          <div class="panel-top"><span class="eyebrow">Pilot target</span><span id="target-state" class="badge">Checking</span></div>
+          <h2>Orca</h2><p id="target-detail" class="muted">Waiting for a current observation.</p>
+          <div class="metric"><strong id="reserved-count">— / 2</strong><span>lifetime pilot places reserved</span></div>
+          <p id="model-policy" class="muted">Requested policy: Luna · Medium · Fast off</p>
+        </article>
+      </section>
+      <section class="gates" aria-label="Qualification gates">
+        <article class="panel gate"><p class="eyebrow">Execution gate</p><h2 id="execution-state">Not assessed</h2><p id="execution-detail" class="muted">Two isolated workers qualify execution separately from session migration.</p></article>
+        <article class="panel gate"><p class="eyebrow">Session migration gate</p><h2 id="migration-state">Not assessed</h2><p id="migration-detail" class="muted">Existing sessions require native resumption and enforced source exclusion.</p></article>
+        <article class="panel gate"><p class="eyebrow">Ownership</p><h2 id="ownership-state">Not assessed</h2><p id="ownership-detail" class="muted">Ownership evidence will appear after a successful read.</p></article>
+      </section>
+      <section class="panel reasons"><div class="panel-top"><h2>Migration conditions</h2><span id="cutover-state" class="badge hold">Full cutover held</span></div><ul id="migration-reasons"><li>Waiting for verified bridge telemetry.</li></ul></section>
+      <section class="panel"><div class="panel-top"><h2>Pilot workers</h2><span id="pilot-state" class="badge">Not started</span></div><p id="verification-freshness" class="muted">Stored pilot verification has not been read. Worker settings below come from native evidence.</p><div class="table-wrap"><table><thead><tr><th>Worker</th><th>State</th><th>Native model</th><th>Native reasoning</th><th>Native Fast</th><th>Evidence checked</th></tr></thead><tbody id="pilot-workers"><tr><td colspan="6" class="empty">No current pilot evidence.</td></tr></tbody></table></div></section>
+      <section class="panel"><div class="panel-top"><h2>Ownership operations</h2><span id="hold-count" class="muted">— held</span></div><div class="table-wrap"><table><thead><tr><th>Operation</th><th>Kind</th><th>Phase</th><th>State</th><th>Hold reason</th></tr></thead><tbody id="operations"><tr><td colspan="5" class="empty">No current ownership evidence.</td></tr></tbody></table></div></section>
+      <footer><p id="freshness">Waiting for first observation.</p><p>Status refreshes every 20 seconds while this page is visible. Opening this page does not start, stop, or migrate workers.</p></footer>
+    </main>
+  </div>
+</body>
+</html>

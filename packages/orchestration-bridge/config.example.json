@@ -1,0 +1,24 @@
+{
+  "stateDir": "H:/private/orchestration",
+  "projectId": "mjobs",
+  "activeSource": "orchestrator-api",
+  "port": 4330,
+  "tokenFile": "H:/private/orchestration/operate.token",
+  "readTokenFile": "H:/private/orchestration/read.token",
+  "sources": [{
+    "id": "orchestrator-api",
+    "executable": "H:/path/to/qualified/ao.exe",
+    "dataDir": "C:/path/to/source/ao-data",
+    "runFile": "C:/path/to/source/running.json",
+    "port": 43862,
+    "codexHome": "C:/path/to/source/codex",
+    "projectIds": ["mjobs"],
+    "expectedBinarySha256": "REPLACE_WITH_VERIFIED_CLI_SHA256",
+    "expectedRuntimeBinarySha256": "REPLACE_WITH_VERIFIED_DAEMON_SHA256"
+  }],
+  "target": {
+    "executable": "H:/Apps/Orca/resources/bin/orca.exe",
+    "profileDir": "C:/Users/OPERATOR/AppData/Roaming/orca",
+    "expectedVersion": "1.4.294"
+  }
+}

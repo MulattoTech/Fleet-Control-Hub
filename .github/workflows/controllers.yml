@@ -19,9 +19,16 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            packages/orchestration-bridge/package-lock.json
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install orchestration bridge dependencies
+        run: npm ci --prefix packages/orchestration-bridge --ignore-scripts --no-audit --no-fund
       - run: npm run verify:packages
       - run: npm run verify:ui
+      - name: Test orchestration bridge
+        run: npm run test:orchestration
       - run: npm test
       - run: npm run test:lifecycle
       - run: npm run test:babytracker

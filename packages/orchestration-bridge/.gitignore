@@ -1,0 +1,11 @@
+node_modules/
+.state/
+*.token
+*.db
+*.db-shm
+*.db-wal
+*.local.json
+exports/
+backups/
+pilot/
+*.log
