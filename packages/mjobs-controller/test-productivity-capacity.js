@@ -69,3 +69,56 @@ test('unrelated, uncertain, stale-generation and future receipts never clear a d
 });
 
 test('shared delivery cooldown is planned as a wait, never reserved as an uncertain new task',async t=>{const f=fixture(t);const {DispatchLedger}=require('./dispatch-ledger');const ledger=new DispatchLedger({root:f.root,now:f.now});f.engine.deliveryLedger=ledger;const id=f.sessions[1].id,entry=ledger.reserve(id,'previous task');ledger.finish(id,entry.id,'submitted');f.advance(70000);const p=await f.engine.preview();assert(!p.proposed.some(x=>x.id===id));assert(p.held.some(x=>x.id===id&&x.kind==='delivery_cooldown'));assert.equal(f.engine.possibleDispatch(f.sessions[1],'productive','new-key','test','scope',f.now()),null);f.advance(51000);assert(f.engine.possibleDispatch(f.sessions[1],'productive','new-key','test','scope',f.now()));});
+
+function approveFixtureDocumentation(f, count=6) {
+ for(let i=1;i<=count;i++) assert.equal(f.engine.approveDocumentation(i.toString(16).padStart(40,'0')).state,'approved');
+}
+
+test('approved maintenance uses distinct workers and unconfirmed delivery consumes capacity',async t=>{
+ const f=fixture(t);approveFixtureDocumentation(f);
+ f.engine.config.targetWorking=3;
+ let plan=await f.engine.preview();
+ assert.equal(plan.proposed.length,6);
+ assert.equal(plan.selected.length,3);
+ assert.equal(plan.proposed.filter(x=>x.etaSeconds===null).length,3);
+ const result=await f.engine.tick();
+ assert.equal(result.sent.length,3);
+ assert.equal(new Set(f.sent.map(x=>x[2])).size,3);
+ assert.equal(f.engine.productivity.summary().assigned,3);
+ assert(f.sent.every(args=>args.at(-1).includes('USER-AUTHORIZED PRODUCTIVE MAINTENANCE')));
+ f.advance(30000);
+ plan=await f.engine.preview();
+ assert.equal(plan.pending,3);
+ assert.equal(plan.selected.length,0);
+ assert.equal(plan.proposed.length,3);
+ assert(plan.proposed.every(x=>x.etaSeconds===null),'No invented ETA while pending delivery owns all slots');
+ assert.equal((await f.engine.tick()).sent.length,0);
+ assert.equal(f.sent.length,3);
+});
+
+test('approved maintenance ETA reflects effective CPU pacing',async t=>{
+ const f=fixture(t);approveFixtureDocumentation(f);f.cpu(99);
+ const plan=await f.engine.preview();
+ assert.equal(plan.proposed.length,6);
+ assert.equal(plan.selected.length,1);
+ assert.equal(plan.proposed[1].etaSeconds-plan.proposed[0].etaSeconds,30);
+ assert.equal(plan.proposed[2].etaSeconds-plan.proposed[0].etaSeconds,60);
+ assert.equal((await f.engine.tick()).sent.length,1);
+ assert.equal(f.sent.length,1);
+});
+
+test('pause during live read blocks approved maintenance before reservation or native send',async t=>{
+ const f=fixture(t);approveFixtureDocumentation(f,1);
+ let reads=0;
+ f.engine.getState=async()=>{
+  if(++reads===2){f.hold(true);await Promise.resolve();}
+  return {sessions:f.sessions,summary:{total:7,working:0,idle:7},metrics:{}};
+ };
+ const result=await f.engine.tick();
+ assert.equal(reads,2);
+ assert.equal(f.engine.latest.selected.length,1,'An approved task reached the selection boundary');
+ assert.equal(result.sent.length,0);
+ assert.equal(f.sent.length,0);
+ assert.equal(f.engine.productivity.summary().assigned,0);
+ assert.equal(f.engine.productivity.load().approvals['productive:reference-v1:'+'1'.padStart(40,'0')].state,'approved');
+});
