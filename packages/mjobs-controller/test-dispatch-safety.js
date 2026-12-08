@@ -9,7 +9,7 @@ const marker="if(!fs.existsSync(AO)){";
 assert.ok(source.includes(marker),'server bootstrap marker exists');
 const calls=[],terminalCalls=[],daemonCalls=[],ledgerFinishes=[];let terminalState='native-observed',reservation=0;
 const daemonSession={id:'worker-1',projectId:'mjobs',mode:'tui',harness:'codex',isTerminated:false,terminalGeneration:'generation-1',activity:{state:'idle'}};
-let daemonSessions=[daemonSession];
+let daemonSessions=[daemonSession],afterSessionRead=null;
 const context=vm.createContext({
  require(id){
   if(id==='./fleet-codex-scope')return {readScope:()=>({version:1,projectIds:['mjobs']})};
@@ -18,8 +18,8 @@ const context=vm.createContext({
   if(id==='./terminal-delivery')return {completeKnownPaste:async options=>{terminalCalls.push(options);await options.guard();assert.equal((await options.getSession()).id,'worker-1');return {state:terminalState,extraEnter:false};}};
   return nativeRequire(id);
  },
- fixtureDaemon:async uri=>{daemonCalls.push(uri);return {sessions:daemonSessions.map(value=>structuredClone(value))};},
- __dirname,process,Buffer,URL,console,fetch,setTimeout,clearTimeout,structuredClone,AbortSignal
+ fixtureDaemon:async uri=>{daemonCalls.push(uri);const snapshot={sessions:daemonSessions.map(value=>structuredClone(value))};afterSessionRead?.();return snapshot;},
+ __dirname,process,Buffer,URL,console,fetch:async()=>{throw Error('Unexpected real network request in dispatch fixture');},setTimeout,clearTimeout,structuredClone,AbortSignal
 });
 const definitions=source.slice(0,source.indexOf(marker));
 vm.runInContext(definitions+'\ndaemon=globalThis.fixtureDaemon;globalThis.fixture={command,main};',context,{filename:serverPath});
@@ -62,6 +62,18 @@ async function post(url,data){
  assert.equal(terminalCalls.length,1,'Healthy TUI send verifies terminal completion');
  assert.deepEqual(daemonCalls,['/api/v1/sessions','/api/v1/sessions'],'Terminal verification uses only the synthetic daemon fixture');
  const submitted=ledgerFinishes.filter(entry=>entry.state==='submitted').length;
+ const previousReadCount=daemonCalls.length;
+ afterSessionRead=()=>{context.fakeQuota.dispatchBlockReason=()=> 'Quota changed during native target verification';};
+ try{
+  await assert.rejects(()=>f.command(['send','--session','worker-1','--message','fixture quota race']),/Quota changed during native target verification/);
+  assert.equal(daemonCalls.length,previousReadCount+1,'Quota changed during the synthetic target read');
+  assert.equal(calls.length,3,'A fresh quota hold must prevent native launch');
+  assert.equal(terminalCalls.length,1,'No extra terminal delivery');
+  assert.equal(ledgerFinishes.filter(entry=>entry.state==='submitted').length,submitted);
+  assert.equal(ledgerFinishes.at(-1).state,'cancelled','A pre-launch quota hold cancels the reservation');
+ }finally{
+  afterSessionRead=null;context.fakeQuota.dispatchBlockReason=()=>null;
+ }
  terminalState='no-matching-pending-composer';
  await assert.rejects(()=>f.command(['send','--session','worker-1','--message','fixture task']),/unverified/);
  assert.equal(ledgerFinishes.filter(entry=>entry.state==='submitted').length,submitted,'Absent composer cannot become a submitted task');
