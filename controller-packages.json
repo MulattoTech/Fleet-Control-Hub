@@ -62,7 +62,7 @@
       "branch-workspace-evidence.js": "4b44530ef75db90c1e5f06b6b383eca13fed03a1d8a04e01a63600158ea93923",
       "Build-Productive-Catalog.py": "4f83913838a26bb827c2c8488d6e3791767fed0410fbd474c5b185cdbb1f9dd8",
       "Check-AO-Watchdog.ps1": "a12b9c05f8586fca0143548eb032611356e582eeec974cf9c06a0126bb33e150",
-      "check-fleet.js": "c2b590da6ab2bd08d96383da7542a3d805258815539690ed9ebf81620fd2988a",
+      "check-fleet.js": "dabb6da9facd177ed05920058a010a16845ebfa4d1f03df05ded38f3717fe33c",
       "Codex-Profile-Guard.ps1": "581a5d628580da26bb21b5a090b8a5a7f0a27a7dcf2eb763a0aa47a502cbd62b",
       "Codex-Shell.psm1": "3abbd84c42e121dec075efd3eba065d7be6b34ec430baa5183981f096dc1b9de",
       "collect-analytics.py": "7b0d63d8928bcb971c909c6f6e8b038e939fb84f09959470b8f377f20a959e99",
@@ -272,7 +272,9 @@
       "turbo.js": "50f47cb629c9fc1d35c86ba970744e2614fb547907a6166b7d1d089c7192c511",
       "verify-live-recovery-ui.js": "76b2b55daa1f626e96087fae72b1f7be97f487957295ef55e38b19af2ad7ccb5",
       "windows-runtime-evidence.js": "bbba93afe554685f4b2fad9f585848a15c16f643e9ab5c84d93d67d1101e40a9",
-      "work-state.js": "e8a2b170a99683c1b9633ceda68e93faea49100777dda34f65c27ef1f53cb007"
+      "work-state.js": "e8a2b170a99683c1b9633ceda68e93faea49100777dda34f65c27ef1f53cb007",
+      "test-boot-dispatch-paused.js": "1adc05a94739b2916fb65955d01d6832b8d6a57ecc7dac3c41671aeddfa9ee08",
+      "test-quiet-provider-catalog.js": "b655b4230b5a31591ecc181cee8846aa27f8d62de8c155560dc4144282bb37f9"
     },
     "session-lifecycle": {
       ".gitignore": "4e79326117fb2a5b47fead7a6f27d637860d092c7f3984a10cf24968868082be",
