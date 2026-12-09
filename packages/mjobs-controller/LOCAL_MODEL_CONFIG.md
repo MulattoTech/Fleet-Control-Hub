@@ -69,6 +69,8 @@ Primary format references, checked 2026-12-09 UTC:
 - [OpenCode V1 LM Studio provider](https://opencode.ai/v1/docs/providers/#lm-studio)
 - [Current OpenCode custom provider](https://opencode.ai/docs/providers/#custom)
 - [OpenCode V1 custom configuration paths](https://opencode.ai/v1/docs/config/#custom-path)
+- [OpenCode V1 configuration variables](https://opencode.ai/v1/docs/config/#variables)
+- [Current OpenCode configuration variables](https://opencode.ai/docs/config/#variables)
 
 ## Inventory bounds
 
@@ -91,8 +93,10 @@ override this bound.
 
 Headers are limited to 8,192 bytes and the body to 262,144 bytes. Only HTTP 200
 with uncompressed UTF-8 JSON containing a data array is accepted. Entries need a
-nonempty, trimmed model identifier of at most 180 UTF-16 code units without ASCII
-or C1 controls. Invalid rows are ignored and duplicate identifiers are removed.
+nonempty, trimmed literal model identifier of at most 180 UTF-16 code units without
+braces or ASCII/C1 controls. Both brace delimiters are refused in explicit model
+arguments and inventory entries, so downstream configuration substitution cannot
+reinterpret a model ID. Invalid rows are ignored and duplicate identifiers are removed.
 At most 100 models are exposed, alongside the total valid unique count and a
 truncation flag. Preparation fails when the requested model is absent from those
 100 entries, including when it exists only beyond the exposed bound.

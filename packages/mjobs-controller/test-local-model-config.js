@@ -119,7 +119,8 @@ test('model namespace, whitespace, length and control contracts are preserved', 
   for (const value of [
     null, '', 'ollama/qwen', 'LMSTUDIO/qwen', 'lmstudio/', 'lmstudio/ a',
     'lmstudio/a ', 'lmstudio/a\nb', 'lmstudio/a\u007fb', 'lmstudio/a\u0085b',
-    'lmstudio/' + 'a'.repeat(181)
+    'lmstudio/' + 'a'.repeat(181), 'lmstudio/has{brace', 'lmstudio/has}brace',
+    'lmstudio/{env:FIXTURE_ONLY}', 'lmstudio/{file:fixture-only.txt}'
   ]) assert.throws(() => local.rawModelId(value), code('MODEL_INVALID'));
 });
 
@@ -149,6 +150,11 @@ test('explicit version serializers preserve the historical shape and current dia
   assert.equal(Object.hasOwn(unusual.providers.lmstudio.models, '__proto__'), true);
   assert.equal(Object.hasOwn(one, 'model'), false);
   assert.equal(Object.hasOwn(two, 'model'), false);
+  for (const format of ['v1', 'v2']) {
+    for (const raw of ['{env:FIXTURE_ONLY}', '{file:fixture-only.txt}', 'model{', 'model}']) {
+      assert.throws(() => local.serializeConfig(ordinaryEndpoint, 'lmstudio/' + raw, format), code('MODEL_INVALID'));
+    }
+  }
 });
 
 test('module import and CLI help have no network, filesystem-write or timer effects', async t => {
@@ -178,7 +184,9 @@ test('inventory filters invalid entries and duplicates without disclosing other 
   const f = await fixture(t, (_request, response) => jsonResponse(response, [
     { id: 'qwen-coder', token: 'upstream-only-marker' }, { id: 'mini' },
     { id: 'qwen-coder' }, { bad: 'missing' }, null, ['not-a-row'], { id: ' bad' },
-    { id: 'control\nid' }, { id: '' }, { id: 42 }, { id: 'x'.repeat(181) }
+    { id: 'control\nid' }, { id: '' }, { id: 42 }, { id: 'x'.repeat(181) },
+    { id: '{env:FIXTURE_ONLY}' }, { id: '{file:fixture-only.txt}' },
+    { id: 'model{' }, { id: 'model}' }
   ]));
   const result = await local.modelsSnapshot(f.endpoint);
   assert.equal(result.available, true);
@@ -544,4 +552,24 @@ test('CLI served-model and output failures remain nonzero and leave existing dat
   assert.equal(JSON.parse(conflict.error()).error.code, 'OUTPUT_CONFLICT');
   assert.equal(conflict.error().includes('keep-private-output-marker'), false);
   assert.equal(fs.readFileSync(destination, 'utf8'), 'keep-private-output-marker');
+});
+
+test('CLI preparation refuses substitution delimiters before transport or output', async t => {
+  const directory = ownedDirectory(t);
+  const f = await fixture(t, (_request, response) => jsonResponse(response, []));
+  t.mock.method(http, 'Agent', () => assert.fail('nonliteral model reached transport'));
+  for (const format of ['v1', 'v2']) {
+    for (const raw of ['{env:FIXTURE_ONLY}', '{file:fixture-only.txt}', 'model{', 'model}']) {
+      const io = capture();
+      const result = await local.runCli([
+        'prepare', '--endpoint', f.endpoint, '--model', 'lmstudio/' + raw,
+        '--opencode-format', format, '--output-directory', directory
+      ], io);
+      assert.equal(result, 2);
+      assert.equal(JSON.parse(io.error()).error.code, 'MODEL_INVALID');
+      assert.equal(io.output(), '');
+    }
+  }
+  assert.equal(f.requests.length, 0);
+  assert.deepEqual(fs.readdirSync(directory), []);
 });

@@ -14,7 +14,7 @@ const MAX_TIMEOUT_MS = 5000;
 const MAX_HEADER_BYTES = 8192;
 const ERRORS = Object.freeze({
   ENDPOINT_INVALID: 'Use an explicit HTTP loopback literal, port and /v1 endpoint.',
-  MODEL_INVALID: 'Use lmstudio/ followed by a nonempty model identifier of at most 180 characters.',
+  MODEL_INVALID: 'Use lmstudio/ followed by a literal model identifier of 1 to 180 characters, without braces or controls.',
   FORMAT_INVALID: 'Select the OpenCode configuration format explicitly: v1 or v2.',
   TIMEOUT_INVALID: 'The inventory deadline must be an integer between 1 and 5000 milliseconds.',
   OUTPUT_SCOPE_INVALID: 'Use an existing owned absolute local directory without redirected ancestors.',
@@ -49,7 +49,7 @@ function validateEndpoint(value) {
 }
 function validRawModel(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 180 &&
-    value.trim() === value && !/[\u0000-\u001f\u007f-\u009f]/u.test(value);
+    value.trim() === value && !/[{}\u0000-\u001f\u007f-\u009f]/u.test(value);
 }
 function rawModelId(value) {
   if (typeof value !== 'string' || !value.startsWith('lmstudio/')) fail('MODEL_INVALID');

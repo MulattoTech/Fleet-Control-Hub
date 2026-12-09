@@ -280,9 +280,9 @@
       "test-drain-hold.js": "7c5b5aaeb541de9395a187edda00e8b2e9b681cbab2dacec454dc3a9d81ab073",
       "test-drain-launcher.ps1": "aaa5503245d6bfddccc3de023eb6674909a12fc49ec52f3a1df2b501feb3aa74",
       "test-drain-ui.js": "eb700a19268691653d52f044e42e21f0066b6d637c2ffac563017e1a7614c2ad",
-      "local-model-config.js": "47f282812c9baad85ddb4f3e833261e9aca9d6118dba9bf7c38c25da373f27ac",
-      "test-local-model-config.js": "c451a13f9372914912a91d2a8732147fca49f186fbd1ab834cdc230177eb29e9",
-      "LOCAL_MODEL_CONFIG.md": "a19c7a76176dd3053e5abdcf867095f44a51bea8db60dee3a2c6bb6a362326d5"
+      "local-model-config.js": "a881c915425a23bb98ae0a930b3dd57edfae0d26d5d6510fead392ab7f257295",
+      "test-local-model-config.js": "98bce999ef30ff2c12b22549ecbcfc692c2baeaaac5ecbe84b39a3fb93fe704b",
+      "LOCAL_MODEL_CONFIG.md": "3362b4bc10ee8427cb40c105f5116500cd1419a77f61cb2250357ce0be9e4bba"
     },
     "session-lifecycle": {
       ".gitignore": "4e79326117fb2a5b47fead7a6f27d637860d092c7f3984a10cf24968868082be",
