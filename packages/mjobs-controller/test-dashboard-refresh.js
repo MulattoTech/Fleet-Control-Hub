@@ -2,7 +2,7 @@
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
 const source=fs.readFileSync(path.join(__dirname,'public','app.js'),'utf8');
 function section(start,end){const a=source.indexOf(start),b=source.indexOf(end,a+start.length);assert(a>=0&&b>a,'Missing section '+start);return source.slice(a,b);}
-function context(extra={}){return vm.createContext({console,AbortController,Date,setTimeout,clearTimeout,location:{hash:''},sustain:null,operationalDetails:require('./agent-observability').operationalDetails,...extra});}
+function context(extra={}){return vm.createContext({console,AbortController,Date,setTimeout,clearTimeout,location:{hash:''},sustain:null,operationalDetails:require('./agent-observability').operationalDetails,controllerStopped:require('./runtime-health').controllerStopped,...extra});}
 function load(c,code,names){vm.runInContext(code+'\n'+names.map(n=>'globalThis.'+n+'='+n+';').join('\n'),c);}
 function elem(){return {hidden:false,value:'',innerHTML:'',textContent:'',style:{},options:[],disabled:false,querySelectorAll:()=>[],contains:()=>false};}
 function esc(x){return String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -75,9 +75,26 @@ function testCompletedPRClassification(){
    if(item.activity==='blocked'){assert.equal(worker.isIdle,false);assert.equal(plan.plan.some(x=>x.id===worker.id),false);}
    if(item.activity==='exited'){assert.equal(worker.isIdle,false);assert.equal(worker.stateLabel,'Exited');assert.equal(plan.plan.some(x=>x.id===worker.id),false);}
   }
+  const controllerCases=[
+   {name:'unverified Chat with native active',verified:false,controller:'unknown',native:'active',activity:'unknown',busy:false,idle:false,refill:false},
+   {name:'unavailable Chat with native exited',verified:false,controller:'unavailable',native:'exited',activity:'unknown',busy:false,idle:false,refill:false},
+   {name:'verified stopped Chat with native active',verified:true,controller:'stopped',native:'active',activity:'exited',busy:false,idle:false,refill:false},
+   {name:'verified busy Chat with native idle',verified:true,controller:'busy',native:'idle',activity:'idle',busy:true,idle:false,refill:false},
+   {name:'verified ready Chat with native idle',verified:true,controller:'ready',native:'idle',activity:'idle',busy:false,idle:true,refill:true}
+  ];
+  for(const item of controllerCases){
+   const raw={id:'worker-controller',displayName:'Controller health worker',kind:'worker',mode:'chat',status:'idle',activity:{state:item.native},controllerVerified:item.verified,controllerState:item.controller,prs:[]};
+   const before=JSON.stringify(raw),worker=c.transform(raw,{pairs:[]});
+   assert.equal(worker.activity,item.activity,item.name);assert.equal(worker.busy,item.busy,item.name);assert.equal(worker.isIdle,item.idle,item.name);
+   assert.equal(JSON.stringify(raw),before,'Do not mutate controller evidence '+item.name);
+   const primary=c.transform({id:'primary-controller',kind:'orchestrator',mode:'tui',status:'idle',activity:{state:'idle'},prs:[]},{pairs:[]});
+   const snapshot={sessions:[primary,worker],summary:{working:worker.busy?1:0,idle:worker.isIdle?2:1}};
+   const plan=turbo.previewTextPlan(snapshot,{open:[]},Date.now());
+   assert.equal(plan.plan.some(x=>x.id===worker.id&&x.kind==='refill'),item.refill,'Real Turbo controller-health availability: '+item.name);
+  }
   assert.equal(turbo.timer,null,'No scheduler or live work started by regression');
  }finally{fs.rmSync(root,{recursive:true,force:true})}
- console.log('PASS 14 real transform + Turbo PR-history scenarios; raw CI evidence and exited-worker safety preserved');
+ console.log('PASS 14 real transform + Turbo PR-history scenarios and 5 controller-health scenarios; raw evidence and exited-worker safety preserved');
 }
 function testServerUnicodeIntegrity(){
  const serverSource=fs.readFileSync(path.join(__dirname,'server.js'),'utf8');
