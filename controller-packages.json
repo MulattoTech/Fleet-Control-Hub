@@ -281,7 +281,7 @@
       "test-drain-launcher.ps1": "aaa5503245d6bfddccc3de023eb6674909a12fc49ec52f3a1df2b501feb3aa74",
       "test-drain-ui.js": "eb700a19268691653d52f044e42e21f0066b6d637c2ffac563017e1a7614c2ad",
       "local-model-config.js": "a881c915425a23bb98ae0a930b3dd57edfae0d26d5d6510fead392ab7f257295",
-      "test-local-model-config.js": "98bce999ef30ff2c12b22549ecbcfc692c2baeaaac5ecbe84b39a3fb93fe704b",
+      "test-local-model-config.js": "26b6bdfb6fb61aa06ac826c43fbace0f5e2940702d2ee2a25ade98919ae38015",
       "LOCAL_MODEL_CONFIG.md": "3362b4bc10ee8427cb40c105f5116500cd1419a77f61cb2250357ce0be9e4bba"
     },
     "session-lifecycle": {

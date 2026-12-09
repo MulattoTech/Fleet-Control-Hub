@@ -14,11 +14,149 @@ const local = require('./local-model-config');
 const model = 'lmstudio/qwen-coder';
 const ordinaryEndpoint = 'http://127.0.0.1:1234/v1';
 function code(expected) { return error => error instanceof local.LocalModelError && error.code === expected; }
-function ownedDirectory(t) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-lmstudio-'));
+function ownedDirectory(t, diagnosticContext) {
+  const temporaryRoot = os.tmpdir();
+  const directory = fs.mkdtempSync(path.join(temporaryRoot, 'fleet-lmstudio-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  if (diagnosticContext) Object.assign(diagnosticContext, { temporaryRoot, directory });
   return directory;
 }
+
+// Test-only observation of the real calls made by one synchronous owned-fixture
+// operation. It never performs a filesystem probe of its own or changes a result.
+function runWithOwnedScopeDiagnostics(t, context, operation, options = {}) {
+  const filesystem = options.filesystem || fs;
+  const paths = options.paths || path;
+  const platform = options.platform || process.platform;
+  const emit = options.emit || (line => process.stderr.write(line));
+  const prefix = 'FLEET_OWNED_SCOPE_DIAGNOSTIC ';
+  const maxReportCodeUnits = 14000;
+  const boundedText = (value, limit = 256) => {
+    const text = String(value);
+    return { value: text.slice(0, limit), codeUnits: text.length, truncated: text.length > limit };
+  };
+  const errorFields = error => {
+    try { return { name: boundedText(error && error.name, 64), code: boundedText(error && error.code, 64) }; }
+    catch { return { unavailable: true }; }
+  };
+  const directory = paths.resolve(context.directory);
+  const root = paths.parse(directory).root;
+  const locations = [root];
+  for (const part of directory.slice(root.length).split(paths.sep)) locations.push(paths.join(locations.at(-1), part));
+  const ancestors = new Set(locations);
+  const observations = [];
+  let firstFailure = null, lastStage = null, droppedObservations = 0, observationErrors = 0;
+  const observe = (frame, reason) => {
+    if (observations.length < 32) observations.push(frame);
+    else droppedObservations++;
+    if (reason && !firstFailure) firstFailure = { ...frame, reason };
+  };
+  const normalize = value => platform === 'win32' ? value.toLowerCase() : value;
+  const originalLstat = filesystem.lstatSync;
+  const originalNativeRealpath = filesystem.realpathSync.native;
+  const installed = [];
+  let result, originalError, failed = false;
+  const restorationErrors = [];
+  try {
+    installed.push(t.mock.method(filesystem, 'lstatSync', function (...args) {
+      const watched = typeof args[0] === 'string' && ancestors.has(args[0]);
+      if (watched) lastStage = 'ancestor_lstat';
+      let stat;
+      try { stat = Reflect.apply(originalLstat, this, args); }
+      catch (error) {
+        if (watched) {
+          try { observe({ stage: 'ancestor_lstat', location: boundedText(args[0]), outcome: 'throw', error: errorFields(error) }, 'lstat_threw'); }
+          catch { observationErrors++; }
+        }
+        throw error;
+      }
+      if (watched) {
+        try {
+          // These are observations of the returned Stats object, not new I/O.
+          const isDirectory = stat.isDirectory(), isSymbolicLink = stat.isSymbolicLink();
+          const zeroInode = stat.ino === 0n;
+          const frame = {
+            stage: 'ancestor_lstat', location: boundedText(args[0]), outcome: 'return',
+            bigintRequested: args[1] && args[1].bigint === true,
+            isDirectory, isSymbolicLink, zeroInode,
+            dev: boundedText(stat.dev, 64), ino: boundedText(stat.ino, 64), inodeType: typeof stat.ino
+          };
+          observe(frame, !isDirectory ? 'not_directory' : isSymbolicLink ? 'symbolic_link' : zeroInode ? 'zero_inode' : null);
+        } catch { observationErrors++; }
+      }
+      return stat;
+    }));
+    installed.push(t.mock.method(filesystem.realpathSync, 'native', function (...args) {
+      const watched = args[0] === directory;
+      if (watched) lastStage = 'native_realpath';
+      let value;
+      try { value = Reflect.apply(originalNativeRealpath, this, args); }
+      catch (error) {
+        if (watched) {
+          try { observe({ stage: 'native_realpath', location: boundedText(args[0]), outcome: 'throw', error: errorFields(error) }, 'realpath_threw'); }
+          catch { observationErrors++; }
+        }
+        throw error;
+      }
+      if (watched) {
+        try {
+          const matchesResolvedDirectory = normalize(value) === normalize(directory);
+          observe({ stage: 'native_realpath', location: boundedText(args[0]), outcome: 'return', value: boundedText(value), matchesResolvedDirectory }, matchesResolvedDirectory ? null : 'canonical_path_mismatch');
+        } catch { observationErrors++; }
+      }
+      return value;
+    }));
+    result = operation();
+  } catch (error) {
+    failed = true;
+    originalError = error;
+  } finally {
+    for (const mocked of installed.reverse()) {
+      try { mocked.mock.restore(); }
+      catch (error) { restorationErrors.push(error); }
+    }
+  }
+  if (failed) {
+    try {
+      if (originalError && originalError.code === 'OUTPUT_SCOPE_INVALID') {
+        let report = {
+          schema: 'fleet-owned-directory-scope-diagnostic-v1',
+          platform,
+          context: { temporaryRoot: boundedText(context.temporaryRoot), directory: boundedText(context.directory), resolvedDirectory: boundedText(directory) },
+          firstFailure,
+          lastStage,
+          observations,
+          droppedObservations,
+          observationErrors,
+          restorationErrorCount: restorationErrors.length,
+          originalError: errorFields(originalError),
+          claim: 'Actual call results observed; original operation error is rethrown. No separate filesystem probe.'
+        };
+        let serialized = JSON.stringify(report);
+        while (prefix.length + serialized.length + 1 > maxReportCodeUnits && report.observations.length) {
+          report.observations.shift();
+          report.droppedObservations++;
+          serialized = JSON.stringify(report);
+        }
+        if (prefix.length + serialized.length + 1 > maxReportCodeUnits) {
+          report = {
+            schema: report.schema, reportTruncated: true,
+            directory: boundedText(context.directory, 64),
+            firstFailure: firstFailure && { stage: firstFailure.stage, reason: firstFailure.reason },
+            lastStage, observationErrors, restorationErrorCount: restorationErrors.length,
+            originalError: errorFields(originalError)
+          };
+          serialized = JSON.stringify(report);
+        }
+        emit(prefix + serialized + '\n');
+      }
+    } catch { /* Diagnostic emission must never replace the operation's error. */ }
+    throw originalError;
+  }
+  if (restorationErrors.length) throw restorationErrors[0];
+  return result;
+}
+
 async function fixture(t, respond) {
   const sockets = new Set(), requests = [];
   const server = http.createServer((request, response) => {
@@ -340,8 +478,10 @@ test('aborted bodies and unexpected content encodings close the request', async 
 });
 
 test('scoped config creation is deterministic and identical reuse preserves mtime', t => {
-  const directory = ownedDirectory(t);
-  const first = local.createScopedConfig(directory, ordinaryEndpoint, model, 'v1');
+  const diagnosticContext = {};
+  const directory = ownedDirectory(t, diagnosticContext);
+  const first = runWithOwnedScopeDiagnostics(t, diagnosticContext,
+    () => local.createScopedConfig(directory, ordinaryEndpoint, model, 'v1'));
   const before = fs.statSync(first.file, { bigint: true });
   const second = local.createScopedConfig(directory, ordinaryEndpoint, model, 'v1');
   const bytes = fs.readFileSync(first.file);
@@ -573,3 +713,481 @@ test('CLI preparation refuses substitution delimiters before transport or output
   assert.equal(f.requests.length, 0);
   assert.deepEqual(fs.readdirSync(directory), []);
 });
+
+// Pure observer qualification; all filesystem objects in these cases are memory fakes.
+// Source-only test snippet for owned_scope_observer_draft1.js.
+// Bound helper SHA-256:
+// 1078D18E6944D989A427603029860759DE0ADA39EB67202E0A46918BC9FB1EBD
+// This file was authored without running Node, the helper, or project code.
+// Insert only where test, assert, path, and runWithOwnedScopeDiagnostics exist.
+// Every filesystem object below is a memory fake. No import/export or real I/O.
+// These cases qualify observer behavior, not the cause of the production failure.
+{
+  const diagnosticPrefix = 'FLEET_OWNED_SCOPE_DIAGNOSTIC ';
+  const fixtureContext = Object.freeze({
+    temporaryRoot: 'C:\\scope-observer-owned\\run-0123',
+    directory: 'C:\\scope-observer-owned\\run-0123\\config'
+  });
+  const fixturePaths = path.win32;
+  const resolvedDirectory = fixturePaths.resolve(fixtureContext.directory);
+  const fixtureAncestors = (() => {
+    const root = fixturePaths.parse(resolvedDirectory).root;
+    const result = [root];
+    for (const part of resolvedDirectory.slice(root.length).split(fixturePaths.sep)) {
+      result.push(fixturePaths.join(result.at(-1), part));
+    }
+    return result;
+  })();
+
+  function fakeStats({ directory = true, symbolicLink = false, ino = 17n, dev = 5n } = {}) {
+    return {
+      dev,
+      ino,
+      isDirectory() { return directory; },
+      isSymbolicLink() { return symbolicLink; }
+    };
+  }
+
+  function memoryFilesystem({
+    statsByPath = new Map(),
+    errorsByPath = new Map(),
+    nativeValue = resolvedDirectory,
+    nativeError,
+    nativeThrows = false
+  } = {}) {
+    const calls = [];
+    const defaultStats = fakeStats();
+    const filesystem = {
+      lstatSync(...args) {
+        calls.push({ method: 'lstatSync', receiver: this, args });
+        if (errorsByPath.has(args[0])) throw errorsByPath.get(args[0]);
+        return statsByPath.has(args[0]) ? statsByPath.get(args[0]) : defaultStats;
+      },
+      realpathSync() { throw new Error('Unexpected non-native realpath call'); }
+    };
+    filesystem.realpathSync.native = function (...args) {
+      calls.push({ method: 'realpathSync.native', receiver: this, args });
+      if (nativeThrows) throw nativeError;
+      return nativeValue;
+    };
+    return { filesystem, calls, defaultStats };
+  }
+
+  function scopeError() {
+    return Object.assign(new Error('Synthetic owned-scope failure'), {
+      code: 'OUTPUT_SCOPE_INVALID'
+    });
+  }
+
+  function thrownValue(operation) {
+    let threw = false;
+    let caught;
+    try { operation(); } catch (error) { threw = true; caught = error; }
+    assert.strictEqual(threw, true, 'The operation must still throw');
+    return caught;
+  }
+
+  function oneReport(lines) {
+    assert.strictEqual(lines.length, 1);
+    assert.ok(lines[0].startsWith(diagnosticPrefix));
+    assert.ok(lines[0].endsWith('\n'));
+    assert.ok(lines[0].length <= 14000, 'Bound is UTF-16 code units, not bytes');
+    return JSON.parse(lines[0].slice(diagnosticPrefix.length));
+  }
+
+  function optionsFor(memory, lines, extra = {}) {
+    return {
+      filesystem: memory.filesystem,
+      paths: fixturePaths,
+      platform: 'win32',
+      emit: line => { lines.push(line); },
+      ...extra
+    };
+  }
+
+  function methodDescriptors(filesystem) {
+    return {
+      lstat: Object.getOwnPropertyDescriptor(filesystem, 'lstatSync'),
+      native: Object.getOwnPropertyDescriptor(filesystem.realpathSync, 'native')
+    };
+  }
+
+  function assertRestored(filesystem, before) {
+    assert.deepStrictEqual(Object.getOwnPropertyDescriptor(filesystem, 'lstatSync'), before.lstat);
+    assert.deepStrictEqual(Object.getOwnPropertyDescriptor(filesystem.realpathSync, 'native'), before.native);
+  }
+
+  // A controlled synchronous operation supplies known guard results. It is not
+  // an imported or reconstructed production guard and makes only fake calls.
+  function walkFakeAncestors(memory, failure, successValue) {
+    for (const location of fixtureAncestors) {
+      let value;
+      try { value = memory.filesystem.lstatSync(location, { bigint: true }); }
+      catch { throw failure; }
+      if (!value.isDirectory() || value.isSymbolicLink() || value.ino === 0n) throw failure;
+    }
+    let canonical;
+    try { canonical = memory.filesystem.realpathSync.native(resolvedDirectory); }
+    catch { throw failure; }
+    if (canonical.toLowerCase() !== resolvedDirectory.toLowerCase()) throw failure;
+    return successValue;
+  }
+
+  // Only fault-injection cases use this small mock lifecycle fake. Ordinary
+  // cases use the real test context to mock these memory-only fs objects.
+  function faultMockContext({ failInstallKey, installError, failRestoreKey, restoreError } = {}) {
+    const installs = [];
+    const restores = [];
+    const originals = [];
+    return {
+      installs,
+      restores,
+      context: {
+        mock: {
+          method(object, key, replacement) {
+            installs.push(key);
+            if (key === failInstallKey) throw installError;
+            const descriptor = Object.getOwnPropertyDescriptor(object, key);
+            originals.push({ object, key, descriptor });
+            Object.defineProperty(object, key, { ...descriptor, value: replacement });
+            replacement.mock = {
+              restore() {
+                restores.push(key);
+                if (key === failRestoreKey) throw restoreError;
+                Object.defineProperty(object, key, descriptor);
+              }
+            };
+            return replacement;
+          }
+        }
+      },
+      restoreMemoryObjects() {
+        // This repairs only the intentionally faulted fake objects after a case.
+        for (const { object, key, descriptor } of originals.slice().reverse()) {
+          Object.defineProperty(object, key, descriptor);
+        }
+      }
+    };
+  }
+
+  test('scope diagnostic: matching success forwards once, preserves values and emits nothing', t => {
+    const memory = memoryFilesystem();
+    const before = methodDescriptors(memory.filesystem);
+    const lines = [];
+    const marker = Object.freeze({ result: 'same object' });
+    const result = runWithOwnedScopeDiagnostics(t, fixtureContext,
+      () => walkFakeAncestors(memory, scopeError(), marker), optionsFor(memory, lines));
+    assert.strictEqual(result, marker);
+    assert.deepStrictEqual(lines, []);
+    assert.deepStrictEqual(memory.calls.map(call => call.method), [
+      ...fixtureAncestors.map(() => 'lstatSync'), 'realpathSync.native'
+    ]);
+    assert.deepStrictEqual(memory.calls.map(call => call.args[0]), [...fixtureAncestors, resolvedDirectory]);
+    for (const call of memory.calls.slice(0, -1)) {
+      assert.strictEqual(call.receiver, memory.filesystem);
+      assert.deepStrictEqual(call.args, [call.args[0], { bigint: true }]);
+    }
+    assert.strictEqual(memory.calls.at(-1).receiver, memory.filesystem.realpathSync);
+    assert.deepStrictEqual(memory.calls.at(-1).args, [resolvedDirectory]);
+    assertRestored(memory.filesystem, before);
+  });
+
+  test('scope diagnostic: explicit receivers, option objects and returned Stats identities survive forwarding', t => {
+    const memory = memoryFilesystem();
+    const lines = [];
+    const receiver = Object.freeze({ receiver: 'owned memory token' });
+    const lstatOptions = Object.freeze({ bigint: true, syntheticOption: 'keep' });
+    const nativeOptions = Object.freeze({ encoding: 'utf8' });
+    const result = runWithOwnedScopeDiagnostics(t, fixtureContext, () => {
+      const info = Reflect.apply(memory.filesystem.lstatSync, receiver, [resolvedDirectory, lstatOptions]);
+      assert.strictEqual(info, memory.defaultStats);
+      return Reflect.apply(memory.filesystem.realpathSync.native, receiver, [resolvedDirectory, nativeOptions]);
+    }, optionsFor(memory, lines));
+    assert.strictEqual(result, resolvedDirectory);
+    assert.strictEqual(memory.calls.length, 2);
+    assert.strictEqual(memory.calls[0].receiver, receiver);
+    assert.strictEqual(memory.calls[1].receiver, receiver);
+    assert.strictEqual(memory.calls[0].args[1], lstatOptions);
+    assert.strictEqual(memory.calls[1].args[1], nativeOptions);
+    assert.deepStrictEqual(lines, []);
+  });
+
+  const ancestorCases = [
+    { name: 'non-directory', reason: 'not_directory', stats: () => fakeStats({ directory: false }) },
+    { name: 'symbolic link', reason: 'symbolic_link', stats: () => fakeStats({ symbolicLink: true }) },
+    { name: 'zero BigInt inode', reason: 'zero_inode', stats: () => fakeStats({ ino: 0n }) },
+    { name: 'lstat exception', reason: 'lstat_threw', throws: true }
+  ];
+  for (const [index, location] of fixtureAncestors.entries()) {
+    for (const scenario of ancestorCases) {
+      test(`scope diagnostic: ${scenario.name} at ancestor ${index} preserves first observation and scope error`, t => {
+        const failure = scopeError();
+        const rawFailure = Object.assign(new Error('Synthetic lstat error'), { code: 'EACCES' });
+        const memory = memoryFilesystem({
+          statsByPath: scenario.throws ? new Map() : new Map([[location, scenario.stats()]]),
+          errorsByPath: scenario.throws ? new Map([[location, rawFailure]]) : new Map()
+        });
+        const before = methodDescriptors(memory.filesystem);
+        const lines = [];
+        assert.strictEqual(thrownValue(() => runWithOwnedScopeDiagnostics(t, fixtureContext,
+          () => walkFakeAncestors(memory, failure, null), optionsFor(memory, lines))), failure);
+        const report = oneReport(lines);
+        assert.strictEqual(report.firstFailure.reason, scenario.reason);
+        assert.strictEqual(report.firstFailure.location.value, location);
+        assert.strictEqual(report.firstFailure.stage, 'ancestor_lstat');
+        assert.strictEqual(report.lastStage, 'ancestor_lstat');
+        assert.strictEqual(report.originalError.code.value, 'OUTPUT_SCOPE_INVALID');
+        assert.strictEqual(report.restorationErrorCount, 0);
+        assert.strictEqual(memory.calls.length, index + 1);
+        assert.ok(memory.calls.every(call => call.method === 'lstatSync'));
+        if (scenario.throws) {
+          assert.strictEqual(report.firstFailure.outcome, 'throw');
+          assert.strictEqual(report.firstFailure.error.code.value, 'EACCES');
+        } else {
+          assert.strictEqual(report.firstFailure.outcome, 'return');
+          assert.strictEqual(report.firstFailure.bigintRequested, true);
+          assert.strictEqual(report.firstFailure.inodeType, 'bigint');
+        }
+        assertRestored(memory.filesystem, before);
+      });
+    }
+  }
+
+  for (const nativeThrows of [false, true]) {
+    test(`scope diagnostic: native realpath ${nativeThrows ? 'exception' : 'mismatch'} preserves operation error`, t => {
+      const rawFailure = Object.assign(new Error('Synthetic native error'), { code: 'EIO' });
+      const memory = memoryFilesystem({ nativeValue: 'C:\\different-owned-result', nativeThrows, nativeError: rawFailure });
+      const failure = scopeError();
+      const before = methodDescriptors(memory.filesystem);
+      const lines = [];
+      assert.strictEqual(thrownValue(() => runWithOwnedScopeDiagnostics(t, fixtureContext,
+        () => walkFakeAncestors(memory, failure, null), optionsFor(memory, lines))), failure);
+      const report = oneReport(lines);
+      assert.strictEqual(report.firstFailure.reason, nativeThrows ? 'realpath_threw' : 'canonical_path_mismatch');
+      assert.strictEqual(report.firstFailure.stage, 'native_realpath');
+      assert.strictEqual(report.lastStage, 'native_realpath');
+      assert.strictEqual(memory.calls.length, fixtureAncestors.length + 1);
+      assert.strictEqual(memory.calls.filter(call => call.method === 'realpathSync.native').length, 1);
+      if (nativeThrows) assert.strictEqual(report.firstFailure.error.code.value, 'EIO');
+      else assert.strictEqual(report.firstFailure.matchesResolvedDirectory, false);
+      assertRestored(memory.filesystem, before);
+    });
+  }
+
+  test('scope diagnostic: Windows case-only realpath difference remains a success', t => {
+    const memory = memoryFilesystem({ nativeValue: resolvedDirectory.toUpperCase() });
+    const lines = [];
+    const marker = {};
+    assert.strictEqual(runWithOwnedScopeDiagnostics(t, fixtureContext,
+      () => walkFakeAncestors(memory, scopeError(), marker), optionsFor(memory, lines)), marker);
+    assert.deepStrictEqual(lines, []);
+    assert.strictEqual(memory.calls.length, fixtureAncestors.length + 1);
+  });
+
+  test('scope diagnostic: observed BigInt identity is exact and numeric zero is not relabeled BigInt zero', t => {
+    const large = 18446744073709551617001n;
+    const info = fakeStats({ ino: 0, dev: large });
+    const memory = memoryFilesystem({ statsByPath: new Map([[resolvedDirectory, info]]) });
+    const lines = [];
+    const failure = scopeError();
+    assert.strictEqual(thrownValue(() => runWithOwnedScopeDiagnostics(t, fixtureContext, () => {
+      assert.strictEqual(memory.filesystem.lstatSync(resolvedDirectory, { bigint: true }), info);
+      throw failure;
+    }, optionsFor(memory, lines))), failure);
+    const frame = oneReport(lines).observations[0];
+    assert.strictEqual(frame.dev.value, String(large));
+    assert.strictEqual(frame.ino.value, '0');
+    assert.strictEqual(frame.inodeType, 'number');
+    assert.strictEqual(frame.zeroInode, false);
+    assert.strictEqual(memory.calls.length, 1);
+  });
+
+  test('scope diagnostic: later failures do not replace the first observed rejection', t => {
+    const first = fixtureAncestors[1];
+    const second = fixtureAncestors[2];
+    const memory = memoryFilesystem({ statsByPath: new Map([
+      [first, fakeStats({ directory: false })], [second, fakeStats({ symbolicLink: true })]
+    ]), nativeValue: 'C:\\different-owned-result' });
+    const lines = [];
+    const failure = scopeError();
+    assert.strictEqual(thrownValue(() => runWithOwnedScopeDiagnostics(t, fixtureContext, () => {
+      memory.filesystem.lstatSync(first, { bigint: true });
+      memory.filesystem.lstatSync(second, { bigint: true });
+      memory.filesystem.realpathSync.native(resolvedDirectory);
+      throw failure;
+    }, optionsFor(memory, lines))), failure);
+    const report = oneReport(lines);
+    assert.strictEqual(report.firstFailure.reason, 'not_directory');
+    assert.strictEqual(report.firstFailure.location.value, first);
+    assert.strictEqual(report.lastStage, 'native_realpath');
+    assert.strictEqual(report.observations.length, 3);
+    assert.strictEqual(memory.calls.length, 3);
+  });
+
+  test('scope diagnostic: unrelated fake I/O is forwarded but its path and result are not disclosed', t => {
+    const secretPath = 'C:\\unrelated-memory-only\\DO_NOT_REPORT_THIS_TOKEN';
+    const memory = memoryFilesystem({ nativeValue: secretPath });
+    const lines = [];
+    const failure = scopeError();
+    assert.strictEqual(thrownValue(() => runWithOwnedScopeDiagnostics(t, fixtureContext, () => {
+      memory.filesystem.lstatSync(fixtureAncestors[0], { bigint: true });
+      memory.filesystem.lstatSync(secretPath, { bigint: true });
+      assert.strictEqual(memory.filesystem.realpathSync.native(secretPath), secretPath);
+      throw failure;
+    }, optionsFor(memory, lines))), failure);
+    const report = oneReport(lines);
+    assert.strictEqual(report.observations.length, 1);
+    assert.strictEqual(report.firstFailure, null);
+    assert.strictEqual(report.lastStage, 'ancestor_lstat');
+    assert.strictEqual(memory.calls.length, 3);
+    assert.ok(!lines[0].includes('DO_NOT_REPORT_THIS_TOKEN'));
+  });
+
+  test('scope diagnostic: observation failure does not replace the returned Stats or operation error', t => {
+    const observationFailure = new Error('Pure Stats method failure');
+    const info = { dev: 1n, ino: 2n, isDirectory() { throw observationFailure; }, isSymbolicLink() { return false; } };
+    const memory = memoryFilesystem({ statsByPath: new Map([[resolvedDirectory, info]]) });
+    const lines = [];
+    const failure = scopeError();
+    assert.strictEqual(thrownValue(() => runWithOwnedScopeDiagnostics(t, fixtureContext, () => {
+      // The observer adds pure Stats-method reads. Their failure is contained.
+      assert.strictEqual(memory.filesystem.lstatSync(resolvedDirectory, { bigint: true }), info);
+      throw failure;
+    }, optionsFor(memory, lines))), failure);
+    const report = oneReport(lines);
+    assert.strictEqual(report.observationErrors, 1);
+    assert.deepStrictEqual(report.observations, []);
+    assert.strictEqual(memory.calls.length, 1);
+  });
+
+  test('scope diagnostic: ordinary non-scope errors are identical, silent and fully restored', t => {
+    const memory = memoryFilesystem();
+    const before = methodDescriptors(memory.filesystem);
+    const lines = [];
+    const failure = Object.assign(new Error('Unrelated operation failure'), { code: 'EOTHER' });
+    assert.strictEqual(thrownValue(() => runWithOwnedScopeDiagnostics(t, fixtureContext,
+      () => { throw failure; }, optionsFor(memory, lines))), failure);
+    assert.deepStrictEqual(lines, []);
+    assert.deepStrictEqual(memory.calls, []);
+    assertRestored(memory.filesystem, before);
+  });
+
+  test('scope diagnostic: falsy thrown values remain thrown and unchanged', t => {
+    for (const failure of [undefined, null, false, 0, '']) {
+      const memory = memoryFilesystem();
+      const before = methodDescriptors(memory.filesystem);
+      const lines = [];
+      assert.strictEqual(thrownValue(() => runWithOwnedScopeDiagnostics(t, fixtureContext,
+        () => { throw failure; }, optionsFor(memory, lines))), failure);
+      assert.deepStrictEqual(lines, []);
+      assertRestored(memory.filesystem, before);
+    }
+  });
+
+  test('scope diagnostic: frame and serialized-report bounds retain first failure without extra I/O', t => {
+    const directory = 'C:\\' + 'owned'.repeat(500) + '\\config';
+    const context = { temporaryRoot: directory, directory };
+    const info = fakeStats({ ino: 0n, dev: '9'.repeat(2000) });
+    const memory = memoryFilesystem({ statsByPath: new Map([[directory, info]]) });
+    const lines = [];
+    const failure = scopeError();
+    assert.strictEqual(thrownValue(() => runWithOwnedScopeDiagnostics(t, context, () => {
+      for (let index = 0; index < 80; index++) memory.filesystem.lstatSync(directory, { bigint: true });
+      throw failure;
+    }, optionsFor(memory, lines))), failure);
+    const report = oneReport(lines);
+    assert.strictEqual(report.firstFailure.reason, 'zero_inode');
+    assert.strictEqual(report.firstFailure.location.truncated, true);
+    assert.strictEqual(report.firstFailure.location.codeUnits, directory.length);
+    assert.strictEqual(report.firstFailure.dev.truncated, true);
+    assert.ok(report.observations.length < 32);
+    assert.strictEqual(report.observations.length + report.droppedObservations, 80);
+    assert.strictEqual(memory.calls.length, 80);
+  });
+
+  test('scope diagnostic: oversized report context uses the bounded fallback', t => {
+    const memory = memoryFilesystem({ statsByPath: new Map([[resolvedDirectory, fakeStats({ ino: 0n })]]) });
+    const lines = [];
+    const failure = scopeError();
+    assert.strictEqual(thrownValue(() => runWithOwnedScopeDiagnostics(t, fixtureContext, () => {
+      memory.filesystem.lstatSync(resolvedDirectory, { bigint: true });
+      throw failure;
+    }, optionsFor(memory, lines, { platform: 'memory-platform-'.repeat(1200) }))), failure);
+    const report = oneReport(lines);
+    assert.strictEqual(report.reportTruncated, true);
+    assert.deepStrictEqual(report.firstFailure, { stage: 'ancestor_lstat', reason: 'zero_inode' });
+    assert.strictEqual(memory.calls.length, 1);
+  });
+
+  test('scope diagnostic: emitter failure cannot replace original error and happens after restoration', t => {
+    const memory = memoryFilesystem();
+    const before = methodDescriptors(memory.filesystem);
+    const failure = scopeError();
+    const emitFailure = new Error('Synthetic emitter failure');
+    let emits = 0;
+    let descriptorsAtEmission;
+    assert.strictEqual(thrownValue(() => runWithOwnedScopeDiagnostics(t, fixtureContext,
+      () => { throw failure; }, optionsFor(memory, [], { emit() {
+        emits++;
+        descriptorsAtEmission = methodDescriptors(memory.filesystem);
+        throw emitFailure;
+      } }))), failure);
+    assert.strictEqual(emits, 1);
+    assert.deepStrictEqual(descriptorsAtEmission, before);
+    assertRestored(memory.filesystem, before);
+  });
+
+  test('scope diagnostic: second mock-install failure restores the first and never runs operation', () => {
+    const memory = memoryFilesystem();
+    const before = methodDescriptors(memory.filesystem);
+    const installationFailure = Object.assign(new Error('Synthetic mock install failure'), { code: 'MOCK_INSTALL_FAILED' });
+    const control = faultMockContext({ failInstallKey: 'native', installError: installationFailure });
+    const lines = [];
+    let operationCalls = 0;
+    try {
+      assert.strictEqual(thrownValue(() => runWithOwnedScopeDiagnostics(control.context, fixtureContext,
+        () => { operationCalls++; }, optionsFor(memory, lines))), installationFailure);
+      assert.strictEqual(operationCalls, 0);
+      assert.deepStrictEqual(control.installs, ['lstatSync', 'native']);
+      assert.deepStrictEqual(control.restores, ['lstatSync']);
+      assert.deepStrictEqual(lines, []);
+      assertRestored(memory.filesystem, before);
+    } finally { control.restoreMemoryObjects(); }
+  });
+
+  test('scope diagnostic: failed restoration cannot replace operation error or skip the next restore', () => {
+    const memory = memoryFilesystem();
+    const before = methodDescriptors(memory.filesystem);
+    const restorationFailure = new Error('Synthetic native mock restoration failure');
+    const control = faultMockContext({ failRestoreKey: 'native', restoreError: restorationFailure });
+    const failure = scopeError();
+    const lines = [];
+    try {
+      assert.strictEqual(thrownValue(() => runWithOwnedScopeDiagnostics(control.context, fixtureContext,
+        () => { throw failure; }, optionsFor(memory, lines))), failure);
+      assert.deepStrictEqual(control.restores, ['native', 'lstatSync']);
+      assert.strictEqual(memory.filesystem.lstatSync, before.lstat.value);
+      assert.notStrictEqual(memory.filesystem.realpathSync.native, before.native.value);
+      assert.strictEqual(oneReport(lines).restorationErrorCount, 1);
+    } finally { control.restoreMemoryObjects(); }
+    assertRestored(memory.filesystem, before);
+  });
+
+  test('scope diagnostic: restoration failure fails a successful operation with the same cleanup error', () => {
+    const memory = memoryFilesystem();
+    const before = methodDescriptors(memory.filesystem);
+    const restorationFailure = new Error('Synthetic cleanup failure after operation success');
+    const control = faultMockContext({ failRestoreKey: 'native', restoreError: restorationFailure });
+    const lines = [];
+    let operationCalls = 0;
+    try {
+      assert.strictEqual(thrownValue(() => runWithOwnedScopeDiagnostics(control.context, fixtureContext,
+        () => { operationCalls++; return {}; }, optionsFor(memory, lines))), restorationFailure);
+      assert.strictEqual(operationCalls, 1);
+      assert.deepStrictEqual(control.restores, ['native', 'lstatSync']);
+      assert.strictEqual(memory.filesystem.lstatSync, before.lstat.value);
+      assert.deepStrictEqual(lines, []);
+    } finally { control.restoreMemoryObjects(); }
+    assertRestored(memory.filesystem, before);
+  });
+}
