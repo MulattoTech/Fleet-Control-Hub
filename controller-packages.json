@@ -62,7 +62,7 @@
       "branch-workspace-evidence.js": "4b44530ef75db90c1e5f06b6b383eca13fed03a1d8a04e01a63600158ea93923",
       "Build-Productive-Catalog.py": "4f83913838a26bb827c2c8488d6e3791767fed0410fbd474c5b185cdbb1f9dd8",
       "Check-AO-Watchdog.ps1": "a12b9c05f8586fca0143548eb032611356e582eeec974cf9c06a0126bb33e150",
-      "check-fleet.js": "f05e2fe93ad5ce7ca02d073ca3dc6d553c1ff2c13f51995a5152d6af4fbc56f3",
+      "check-fleet.js": "8085a7fa6f67bdbc1129bbed9b41cf078f45befd8cbad29dadb90b78cadefbb5",
       "Codex-Profile-Guard.ps1": "581a5d628580da26bb21b5a090b8a5a7f0a27a7dcf2eb763a0aa47a502cbd62b",
       "Codex-Shell.psm1": "3abbd84c42e121dec075efd3eba065d7be6b34ec430baa5183981f096dc1b9de",
       "collect-analytics.py": "7b0d63d8928bcb971c909c6f6e8b038e939fb84f09959470b8f377f20a959e99",
@@ -141,7 +141,7 @@
       "quota-guard.js": "9d4cb17046d587568cff4a80a760257556123a4f8a4528e7da0d7b3de254211a",
       "Quota-Monitor-Identity.ps1": "a676a1f3a4201506f3d35e84763cc343fa4035dccc2a8a98c2eb0e7e137b863d",
       "quota-policy.js": "176147c4dcc27575b8c52f94bf8d8cf5e7e1a5b48a06d64fb7852f7d6bbec433",
-      "README.md": "17894c008c20a7efc6f49d9415cd7fd1fdc46c8112e7cb2899fc429de7a1aae9",
+      "README.md": "1864541844a2cb7ae7655aab037a1ce0f7c7508d3ef1ff8e362bd9bf4167ba26",
       "Reconcile-Recovery-Manifest.py": "803d775a40ba411110c4bbe9e4606321f5705f74a705bb3c35a5ae39d42d171d",
       "recovery-selection.js": "873f1235b6560626106285ca35d823c0c5227e3ab7a502d47e06eda5a6058ad8",
       "remote/export-status.js": "8e714bb367b4edfe16277c917f58d50d70cf9a4d0cc7b5c6532a525147a92fee",
@@ -279,7 +279,10 @@
       "DRAIN_HOLD.md": "c15e40ca98231647f7f1a70f5a1f908aeb46d7b743f370dbe8dfcf57e2918612",
       "test-drain-hold.js": "7c5b5aaeb541de9395a187edda00e8b2e9b681cbab2dacec454dc3a9d81ab073",
       "test-drain-launcher.ps1": "aaa5503245d6bfddccc3de023eb6674909a12fc49ec52f3a1df2b501feb3aa74",
-      "test-drain-ui.js": "eb700a19268691653d52f044e42e21f0066b6d637c2ffac563017e1a7614c2ad"
+      "test-drain-ui.js": "eb700a19268691653d52f044e42e21f0066b6d637c2ffac563017e1a7614c2ad",
+      "local-model-config.js": "47f282812c9baad85ddb4f3e833261e9aca9d6118dba9bf7c38c25da373f27ac",
+      "test-local-model-config.js": "c451a13f9372914912a91d2a8732147fca49f186fbd1ab834cdc230177eb29e9",
+      "LOCAL_MODEL_CONFIG.md": "a19c7a76176dd3053e5abdcf867095f44a51bea8db60dee3a2c6bb6a362326d5"
     },
     "session-lifecycle": {
       ".gitignore": "4e79326117fb2a5b47fead7a6f27d637860d092c7f3984a10cf24968868082be",
