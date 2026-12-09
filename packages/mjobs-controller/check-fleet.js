@@ -23,7 +23,16 @@ async function run(root=__dirname){
   const start=Date.now();try{
    const x=await exec(process.execPath,[path.join(root,file)],{cwd:root,windowsHide:true,timeout:45000,maxBuffer:300000});
    rows.push({file,status:'PASS',ms:Date.now()-start,output:(x.stdout||'').trim().slice(-1200)});
-  }catch(e){rows.push({file,status:'FAIL',ms:Date.now()-start,output:String(e.stderr||e.message).slice(-2000)});}
+  }catch(e){
+   const ms=Date.now()-start,stdout=String(e.stdout||''),stderr=String(e.stderr||'');
+   rows.push({file,status:'FAIL',ms,output:String(e.stderr||e.message).slice(-2000),
+    stdout:stdout.slice(-16000),stderr:stderr.slice(-16000),
+    stdoutTruncated:stdout.length>16000,stderrTruncated:stderr.length>16000,
+    exitCode:Number.isInteger(e.code)?e.code:null,
+    errorCode:typeof e.code==='string'?e.code.slice(0,64):null,
+    signal:typeof e.signal==='string'?e.signal.slice(0,64):null,
+    killed:e.killed===true});
+  }
  }
  const after=sourceFingerprint(root);
  const result={at:new Date().toISOString(),sourceFingerprint:after,sourceStable:before===after,passed:rows.filter(x=>x.status==='PASS').length,failed:rows.filter(x=>x.status==='FAIL').length,notRun:rows.filter(x=>x.status==='NOT_RUN').length,tests:rows};
