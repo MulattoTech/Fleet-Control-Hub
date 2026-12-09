@@ -3,13 +3,13 @@ const fs=require('node:fs');
 const path=require('node:path');
 const os=require('node:os');
 const {spawn}=require('node:child_process');
-const {randomUUID}=require('node:crypto');
+const {randomUUID,createHash}=require('node:crypto');
 const {RestoreFleet,unresolvedNativeReason}=require('./restore-fleet');
 const {ensureScope,readScope}=require('./fleet-codex-scope');
 const { BINDING } = require('./project-binding');
+const {INIT_DRAIN,readDrainState,persistDrainState,ensureDrainInitialized,establishDrainIntent,clearDrainIntent}=require('./drain-state');
 
 const ROOT=__dirname;
-const INIT_DRAIN={enabled:false,phase:'idle',startedAt:null,completedAt:null,processed:{},errors:[],counts:null,lastCheck:null};
 function read(file,fallback){try{return JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''))}catch{return structuredClone(fallback)}}
 function write(file,value){
  const tmp=file+'.tmp';fs.writeFileSync(tmp,JSON.stringify(value,null,2),'utf8');fs.renameSync(tmp,file);
@@ -26,22 +26,27 @@ class MasterControls{
   this.statusPath=path.join(root,'emergency-status.json');
   this.drainPath=path.join(root,'drain-state.json');
   this.latch=read(this.latchPath,{enabled:false});
-  this.drainState=read(this.drainPath,INIT_DRAIN);
-  this.draining=false;this.drainTimer=null;this.watchdogTimer=null;
+  this.drainState=readDrainState(this.drainPath);
+  if(this.drainState.enabled&&!this.drainState.stateError){
+   try{ensureDrainInitialized(this.drainPath)}
+   catch{this.drainState={...this.drainState,enabled:true,phase:'unverified',stateError:'Drain initialization could not be preserved; release remains blocked.'}}
+  }
+  this.draining=false;this.drainStarting=false;this.drainTimer=null;this.watchdogTimer=null;
   this.lastWatchdogLaunch=0;
   this.restore=new RestoreFleet({root,snapshotFrozen:()=>this.drainState.enabled||['completed','paused','interrupted_by_emergency'].includes(this.drainState.phase),getGlobalSessions:getAllSessions|| (async()=>{
    const response=await fetch('http://127.0.0.1:3001/api/v1/sessions',{signal:AbortSignal.timeout(2000)});
    if(!response.ok)throw Error('AO HTTP '+response.status);
    const data=await response.json();return data.sessions||[];
   }),...restoreOptions,snapshotFrozen:()=>this.drainState.enabled||['completed','paused','interrupted_by_emergency'].includes(this.drainState.phase)||restoreOptions.snapshotFrozen?.()===true,
-   locked:()=>this.locked(),startBlockReason:()=>startBlockReason()||this.quota?.dispatchBlockReason?.()||(!this.quota?'Quota guard has not initialized':null),dispatchOff:()=>this.disableAutomaticDispatch(),command:restoreCommand||command,audit,autoSchedule:autoschedule,onComplete:async({autoDispatchAfter})=>{
-    if(autoDispatchAfter&&!startBlockReason()&&!this.locked()&&!this.drainState.enabled&&!this.quota?.dispatchBlockReason?.()){this.sustain.enable(true);this.audit('master_restore_dispatch_resumed',{})}
+   locked:()=>this.locked(),startBlockReason:()=>this.drainBlockReason()||startBlockReason()||this.quota?.dispatchBlockReason?.()||(!this.quota?'Quota guard has not initialized':null),dispatchOff:()=>this.disableAutomaticDispatch(),command:restoreCommand||command,audit,autoSchedule:autoschedule,onComplete:async({autoDispatchAfter})=>{
+    if(autoDispatchAfter&&!startBlockReason()&&!this.locked()&&!this.drainBlockReason()&&!this.quota?.dispatchBlockReason?.()){this.sustain.enable(true);this.audit('master_restore_dispatch_resumed',{})}
    }});
   if(this.locked()){
    this.disableAutomaticDispatch();
    if(autoschedule)this.ensureWatchdog();
   }
-  if(this.drainState.enabled&&!this.latch.enabled&&autoschedule)this.startDrainTimer();
+  if(this.drainState.enabled)this.disableAutomaticDispatch();
+  if(this.drainState.enabled&&!this.latch.enabled&&autoschedule&&['draining','awaiting_retry'].includes(this.drainState.phase))this.startDrainTimer();
   if(autoschedule){
    this.watchdogTimer=setInterval(()=>{
     if(this.locked())this.ensureWatchdog();
@@ -52,6 +57,11 @@ class MasterControls{
  disableAutomaticDispatch(){
   if(this.sustain?.config.enabled)this.sustain.enable(false);
   if(this.turbo?.config.enabled)this.turbo.enable(false);
+ }
+ drainBlockReason(){
+  const disk=readDrainState(this.drainPath);
+  return this.draining||this.drainStarting||this.drainState.enabled||disk.enabled
+   ? 'Graceful wind-down hold is active; release its current generation before starting work' : null;
  }
  locked(){
   // The offline emergency launcher may update the latch while this server remains alive.
@@ -70,10 +80,12 @@ class MasterControls{
    restore:this.restore.status(),
    drain:{
     enabled:!!this.drainState.enabled,phase:this.drainState.phase,
+    generation:this.drainState.generation||null,stateError:this.drainState.stateError||null,
+    releaseBlocked:this.draining||this.drainStarting||Object.keys(this.drainState.inflight||{}).length>0,
     startedAt:this.drainState.startedAt,completedAt:this.drainState.completedAt,
     lastCheck:this.drainState.lastCheck,
     counts:this.drainState.counts,
-    exitedCount:Object.keys(this.drainState.processed||{}).length,
+    exitedCount:Object.values(this.drainState.processed||{}).filter(x=>x.result==='exited').length,
     recentErrors:(this.drainState.errors||[]).slice(-4)
    }
   };
@@ -85,36 +97,84 @@ class MasterControls{
   this.audit('master_pause',{});
   return this.status();
  }
- async drain(){
-  const wasRestoring=this.restore.state.active;
-  if(wasRestoring)this.restore.pause();
-  if(!wasRestoring)await this.restore.captureSnapshot({force:true}).catch(()=>{});
-  if(this.locked())throw Error('Emergency lockout active. There are no agent turns to drain.');
-  this.disableAutomaticDispatch();
-  this.drainState={
-   enabled:true,phase:'draining',
-   startedAt:new Date().toISOString(),completedAt:null,
-   processed:this.drainState.processed||{},errors:[],counts:null,lastCheck:null
-  };
-  write(this.drainPath,this.drainState);
-  this.startDrainTimer();
-  this.audit('master_drain_started',{projectId:this.projectId});
-  // Ask an active Chat primary to stop delegating while finishing its current turn.
-  // A busy primary is never killed by graceful shutdown.
-  try{
-   const snapshot=await this.getState(true);
-   const primary=(snapshot.sessions||[]).find(s=>s.kind==='orchestrator'&&s.busy);
-   if(primary){
-    const message='GRACEFUL WIND-DOWN ORDER FROM USER: stop assigning new tasks, avoid starting additional test jobs or PRs, finish or checkpoint only your current work, preserve all branches and uncommitted files, then exit your agent turn. Fleet Control is stopping idle runtimes as they finish. Do not restart agents or resume autonomous orchestration until manually requested.';
-    const args=['send','--session',primary.id,'--message',message];
-    if(primary.mode==='chat')args.push('--steer','--client-message-id',randomUUID());
-    await this.command(args,12000,{windDown:true});
-    this.audit('master_drain_root_notified',{sessionId:primary.id});
-   }
-  }catch(e){
-   this.drainState.errors.push({id:'primary',message:'Wind-down notice uncertain: '+error(e),at:new Date().toISOString()});
+ currentDrain(operation,{allowLocked=false}={}){
+  if(this.drainState!==operation||!operation.enabled)return false;
+  const disk=readDrainState(this.drainPath);
+  if(disk.stateError||!disk.enabled||disk.generation!==operation.generation||disk._diskRevision!==operation._diskRevision){
+   this.drainState=disk;this.disableAutomaticDispatch();this.stopDrainTimer();return false;
   }
-  this.drainTick().catch(e=>this.drainFailure(e));
+  return allowLocked||!this.locked();
+ }
+ persistCurrentDrain(operation){
+  if(!this.currentDrain(operation,{allowLocked:true}))return false;
+  try{persistDrainState(this.drainPath,operation,{expectedRevision:operation._diskRevision});return true;}
+  catch(e){
+   if(e.code==='DRAIN_STATE_CHANGED'){this.drainState=readDrainState(this.drainPath);this.stopDrainTimer();return false;}
+   operation.stateError='Drain persistence is unverified; release remains blocked.';throw e;
+  }
+ }
+ drainCommandAllowed(generation){
+  return typeof generation==='string'&&this.drainState.generation===generation&&this.currentDrain(this.drainState);
+ }
+ async drain(){
+  if(this.locked())throw Error('Emergency lockout is active; runtime state requires separate verification.');
+  const disk=readDrainState(this.drainPath);
+  if(this.drainStarting||this.draining||this.drainState.enabled||disk.enabled){
+   if(!this.drainState.enabled)this.drainState=disk;
+   this.disableAutomaticDispatch();return this.status();
+  }
+  this.disableAutomaticDispatch();
+  const prior={...disk};delete prior.history;
+  const history=[...(disk.history||[])];
+  if(disk.generation||Object.keys(disk.processed||{}).length||disk.errors?.length)history.push(prior);
+  const operation=this.drainState={
+   ...structuredClone(INIT_DRAIN),enabled:true,phase:'draining',generation:randomUUID(),
+   startedAt:new Date().toISOString(),history
+  };
+  // The intent survives a failed replacement of an older released state.
+  try{establishDrainIntent(this.drainPath,operation.generation);persistDrainState(this.drainPath,operation,{expectedRevision:disk._diskRevision});}
+  catch(e){operation.stateError='Drain persistence is unverified; release remains blocked.';throw e;}
+  this.drainStarting=true;
+  try{
+   const wasRestoring=this.restore.state.active;
+   if(wasRestoring)this.restore.pause();
+   if(!wasRestoring)await this.restore.captureSnapshot({force:true}).catch(()=>{});
+   if(!this.currentDrain(operation))return this.status();
+   this.startDrainTimer();
+   this.audit('master_drain_started',{projectId:this.projectId,generation:operation.generation});
+   try{
+    const snapshot=await this.getState(true);
+    if(!this.currentDrain(operation))return this.status();
+    if(!snapshot||snapshot.offline||!Array.isArray(snapshot.sessions))throw Error('Current drain snapshot is unverified');
+    const primary=snapshot.sessions.find(s=>s.projectId===this.projectId&&s.kind==='orchestrator'&&s.busy);
+    if(primary){
+     const message='GRACEFUL WIND-DOWN ORDER FROM USER: stop assigning new tasks, avoid starting additional test jobs or PRs, finish or checkpoint only your current work, preserve all branches and uncommitted files, then exit your agent turn. Fleet Control is stopping idle runtimes as they finish. Do not restart agents or resume autonomous orchestration until manually requested.';
+     const args=['send','--session',primary.id,'--message',message];
+     if(primary.mode==='chat')args.push('--steer','--client-message-id',randomUUID());
+     const pending={id:primary.id,operation:'wind-down-notice',requestId:randomUUID(),generation:operation.generation,submittedAt:new Date().toISOString()};
+     operation.inflight.notice=pending;
+     if(!this.persistCurrentDrain(operation)||!this.currentDrain(operation))return this.status();
+     try{
+      await this.command(args,12000,{windDown:true,drainGeneration:operation.generation});
+      this.audit('master_drain_root_notified',{sessionId:primary.id,generation:operation.generation,requestId:pending.requestId});
+      if(this.currentDrain(operation)){delete operation.inflight.notice;this.persistCurrentDrain(operation);}
+     }catch(e){
+      if(this.currentDrain(operation)){
+       if(e.nativeSubmitted===false)delete operation.inflight.notice;
+       else operation.inflight.notice={...pending,uncertain:true,error:error(e)};
+       this.persistCurrentDrain(operation);
+      }
+      throw e;
+     }
+    }
+   }catch(e){
+    if(this.currentDrain(operation)){
+     operation.errors.push({id:'primary',message:'Wind-down notice uncertain: '+error(e),at:new Date().toISOString()});
+     this.persistCurrentDrain(operation);
+    }
+   }
+  }finally{this.drainStarting=false;}
+  if(this.currentDrain(operation))this.drainTick().catch(e=>this.drainFailure(e,operation));
   return this.status();
  }
  startDrainTimer(){
@@ -122,63 +182,85 @@ class MasterControls{
   this.drainTimer=setInterval(()=>this.drainTick().catch(e=>this.drainFailure(e)),12000);
   this.drainTimer.unref?.();
  }
- stopDrainTimer(){
-  if(this.drainTimer){clearInterval(this.drainTimer);this.drainTimer=null}
- }
+ stopDrainTimer(){if(this.drainTimer){clearInterval(this.drainTimer);this.drainTimer=null;}}
  async drainTick(){
-  if(this.draining||!this.drainState.enabled||this.locked())return;
+  if(this.draining||this.drainStarting||!this.drainState.enabled||this.drainState.stateError||
+     !['draining','awaiting_retry'].includes(this.drainState.phase)||this.locked())return;
+  const operation=this.drainState;
+  if(!this.currentDrain(operation))return;
   this.draining=true;
   try{
-   // Once drain has begun, no new work is permitted from either local scheduler.
    this.disableAutomaticDispatch();
    const snapshot=await this.getState(true);
-   const candidates=(snapshot.sessions||[]).filter(s=>!s.isTerminated);
-   const working=candidates.filter(s=>s.busy||s.activity==='active'||s.activity==='working');
-   const idle=candidates.filter(s=>s.isIdle||s.activity==='idle');
-   const exited=candidates.filter(s=>s.activity==='exited');
-   const transient=candidates.filter(s=>!s.busy&&!s.isIdle&&s.activity!=='exited');
-   this.drainState.lastCheck=new Date().toISOString();
-   this.drainState.counts={total:candidates.length,working:working.length,idle:idle.length,exited:exited.length,other:transient.length};
-   const batch=idle.filter(s=>!this.drainState.processed[s.id]||this.drainState.processed[s.id].result==='failed').sort((a,b)=>{
+   if(!this.currentDrain(operation))return;
+   if(!snapshot||snapshot.offline||!Array.isArray(snapshot.sessions))throw Error('Current drain snapshot is unverified');
+   const candidates=snapshot.sessions.filter(s=>s.projectId===this.projectId&&!s.isTerminated);
+   const idCounts=new Map();for(const s of candidates)idCounts.set(s.id,(idCounts.get(s.id)||0)+1);
+   const unverified=s=>typeof s.id!=='string'||!s.id||idCounts.get(s.id)!==1||!['chat','tui'].includes(s.mode)||
+    s.mode==='chat'&&(s.controllerVerified!==true||!['ready','busy','stopped'].includes(s.controllerState));
+   const working=candidates.filter(s=>!unverified(s)&&(s.busy||s.activity==='active'||s.activity==='working'));
+   const idle=candidates.filter(s=>!unverified(s)&&!working.includes(s)&&['idle','waiting_input'].includes(s.activity));
+   const exited=candidates.filter(s=>!unverified(s)&&s.activity==='exited'&&(s.mode!=='chat'||s.controllerState==='stopped'));
+   const transient=candidates.filter(s=>!working.includes(s)&&!idle.includes(s)&&!exited.includes(s));
+   const identity=s=>createHash('sha256').update(JSON.stringify([s.projectId,s.id,s.createdAt??null,s.terminalGeneration??null,s.mode??null,s.harness??null])).digest('hex');
+   operation.lastCheck=new Date().toISOString();
+   operation.counts={total:candidates.length,working:working.length,idle:idle.length,exited:exited.length,other:transient.length};
+   const batch=idle.filter(s=>!operation.inflight[s.id]&&(!operation.processed[s.id]||operation.processed[s.id].result==='failed'||operation.processed[s.id].nativeIdentity!==identity(s))).sort((a,b)=>{
     if(a.kind==='orchestrator'&&b.kind!=='orchestrator')return -1;
     if(b.kind==='orchestrator'&&a.kind!=='orchestrator')return 1;
     return a.id.localeCompare(b.id,undefined,{numeric:true});
    }).slice(0,4);
-   const done=await Promise.all(batch.map(async s=>{
+   await Promise.all(batch.map(async s=>{
+    if(!this.currentDrain(operation))return;
+    const pending={id:s.id,operation:'exit-agent',requestId:randomUUID(),generation:operation.generation,nativeIdentity:identity(s),submittedAt:new Date().toISOString()};
+    operation.inflight[s.id]=pending;
+    if(!this.persistCurrentDrain(operation)||!this.currentDrain(operation))return;
     try{
-     await this.command(['session','exit-agent',s.id,'--project',this.projectId,'--json'],17000);
-     const rec={at:new Date().toISOString(),result:'exited'};
-     this.drainState.processed[s.id]=rec;
-     this.audit('master_drain_exit',{sessionId:s.id});
-     return true;
+     await this.command(['session','exit-agent',s.id,'--project',this.projectId,'--json'],17000,{windDown:true,drainGeneration:operation.generation});
+     this.audit('master_drain_exit',{sessionId:s.id,generation:operation.generation,requestId:pending.requestId,nativeIdentity:pending.nativeIdentity});
+     if(this.currentDrain(operation)){
+      operation.processed[s.id]={...pending,at:new Date().toISOString(),result:'exited'};
+      delete operation.inflight[s.id];this.persistCurrentDrain(operation);
+     }
     }catch(e){
-     const rec={at:new Date().toISOString(),result:'failed',error:error(e)};
-     this.drainState.processed[s.id]=rec;
-     this.drainState.errors.push({id:s.id,message:error(e),at:rec.at});
-     return false;
+     this.audit('master_drain_exit_failed',{sessionId:s.id,generation:operation.generation,requestId:pending.requestId,nativeIdentity:pending.nativeIdentity,message:error(e)});
+     if(this.currentDrain(operation)){
+      const rec={...pending,at:new Date().toISOString(),result:e.nativeSubmitted===false?'failed':'uncertain',error:error(e)};
+      operation.processed[s.id]=rec;operation.errors.push({id:s.id,message:error(e),at:rec.at});
+      if(e.nativeSubmitted===false)delete operation.inflight[s.id];
+      else operation.inflight[s.id]={...pending,uncertain:true,error:error(e)};
+      this.persistCurrentDrain(operation);
+     }
     }
    }));
-   if(working.length===0&&idle.length===0&&transient.length===0){
-    this.drainState.enabled=false;this.drainState.phase='completed';
-    this.drainState.completedAt=new Date().toISOString();
-    this.stopDrainTimer();
-    this.audit('master_drain_finished',{exitedCount:Object.keys(this.drainState.processed).length});
+   if(!this.currentDrain(operation))return;
+   if(working.length===0&&idle.length===0&&transient.length===0&&Object.keys(operation.inflight).length===0){
+    operation.phase='completed';operation.completedAt=new Date().toISOString();
+    this.stopDrainTimer();this.audit('master_drain_finished',{exitedCount:exited.length,generation:operation.generation});
    }
-   write(this.drainPath,this.drainState);
-  }finally{this.draining=false}
+   this.persistCurrentDrain(operation);
+  }finally{this.draining=false;}
  }
- drainFailure(e){
-  this.drainState.phase='awaiting_retry';
-  this.drainState.errors.push({at:new Date().toISOString(),message:error(e)});
-  write(this.drainPath,this.drainState);
+ drainFailure(e,operation=this.drainState){
+  if(!this.currentDrain(operation,{allowLocked:true})||operation.phase==='completed')return;
+  operation.phase='awaiting_retry';operation.errors.push({at:new Date().toISOString(),message:error(e)});
+  this.persistCurrentDrain(operation);
  }
- cancelDrain(){
-  if(this.locked())throw Error('Cannot cancel while emergency stop is latched');
-  this.drainState.enabled=false;this.drainState.phase='paused';
-  write(this.drainPath,this.drainState);
-  this.stopDrainTimer();
-  this.audit('master_drain_cancelled',{});
-  return this.status();
+ cancelDrain({generation}={}){
+  const disk=readDrainState(this.drainPath);
+  if(this.draining||this.drainStarting||Object.keys(this.drainState.inflight||{}).length||Object.keys(disk.inflight||{}).length)
+   throw Error('A drain observation or native operation is in flight or pending; release remains blocked until its outcome is verified');
+  if(this.drainState.stateError||disk.stateError)throw Error('Drain state is unverified; preserve and reconcile its records before release');
+  if(typeof generation!=='string'||!generation||generation!==disk.generation||generation!==this.drainState.generation||!disk.enabled)
+   throw Error('Drain generation changed or is missing; refresh the current hold before release');
+  this.disableAutomaticDispatch();
+  const released={...disk,enabled:false,phase:'paused',releasedAt:new Date().toISOString()};
+  ensureDrainInitialized(this.drainPath);
+  persistDrainState(this.drainPath,released,{expectedRevision:disk._diskRevision});
+  clearDrainIntent(this.drainPath,generation);
+  this.drainState=readDrainState(this.drainPath);this.stopDrainTimer();
+  if(this.drainState.enabled)throw Error('Drain release is unverified; the hold remains active');
+  this.audit('master_drain_cancelled',{generation});return this.status();
  }
  spawnWatchdog(){
   const script=path.join(this.root,'Emergency-Stop-Codex.ps1');
@@ -241,8 +323,9 @@ class MasterControls{
   // Latch MUST precede process termination; the latch persists on disk.
   this.quota?.disarm();
   this.disableAutomaticDispatch();
-  this.drainState.enabled=false;this.drainState.phase='interrupted_by_emergency';
-  write(this.drainPath,this.drainState);
+  const current=readDrainState(this.drainPath);
+  this.drainState=current;
+  if(current.enabled&&!current.stateError){current.phase='interrupted_by_emergency';this.persistCurrentDrain(current);}
   this.stopDrainTimer();
   this.latch={enabled:true,triggeredAt:new Date().toISOString(),scope:'fleet-owned',policyVersion:2,explicitlyRequested:true};
   write(this.latchPath,this.latch);
@@ -260,6 +343,7 @@ class MasterControls{
   return await this.restore.preview();
  }
  async restoreStart(options={}){
+  if(this.drainBlockReason())throw Error(this.drainBlockReason());
   const scope=readScope(this.root);
   if(!scope.projectIds.includes(this.projectId))throw Error('Controller project is not registered in the Codex stop scope');
   if(this.locked())throw Error('Emergency stop is latched. Explicitly release the lockout after quota resets, then re-arm the saved quota guard before restoring any agent.');
@@ -276,7 +360,6 @@ class MasterControls{
    throw Error('Codex usage is stale. Wait for fresh quota telemetry before restoring agents.');
   if(quota.selectedRemainingPercent<=quota.config.thresholdPercent)
    throw Error('Usage is at the automatic-stop threshold. Restore is blocked to preserve the cutoff.');
-  if(this.drainState.enabled)this.cancelDrain();
   const saved=this.restore.getSnapshot();
   if(!saved.sessions?.length||!saved.restorableCount)await this.restore.captureSnapshot().catch(()=>{});
   const before=await this.restore.preview();
@@ -285,11 +368,10 @@ class MasterControls{
    throw Error('Recovery includes a project outside the registered fleet Codex stop scope; no restore was started');
   if(before.totalTargets===0)throw Error('No AO-managed Codex sessions are available in the saved recovery manifest. Restore canceled safely.');
   if(before.alreadyOnline===before.totalTargets&&before.willResume===0)throw Error('All preserved session runtimes are already online. Nothing needs restoring. No dispatch settings changed.');
-  const stopReason=unresolvedNativeReason(this.restore.state)||this.startBlockReason()||this.quota?.dispatchBlockReason?.();
+  const stopReason=this.drainBlockReason()||unresolvedNativeReason(this.restore.state)||this.startBlockReason()||this.quota?.dispatchBlockReason?.();
   if(this.locked()||stopReason)throw Error('Restore blocked by emergency/quota safety: '+(stopReason||'Emergency latch was reactivated'));
   this.disableAutomaticDispatch();
   const out=this.restore.start({autoDispatchAfter:options.autoDispatchAfter===true,fromEmergency:before.emergencyLatched});
-  this.drainState.enabled=false;this.drainState.phase='idle';this.drainState.processed={};write(this.drainPath,this.drainState);
   this.audit('master_restore_requested',{count:out.total,autoDispatchAfter:out.autoDispatchAfter,fromEmergency:before.emergencyLatched});
   return this.status();
  }

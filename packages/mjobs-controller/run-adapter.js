@@ -14,7 +14,13 @@ const primaryReady = s => !!s && !s.isTerminated && ['active','working','idle','
 
 class RunAdapter {
   constructor(deps) { Object.assign(this, deps); }
+  checkAdmission(check) {
+    check(); const reason=this.master.drainBlockReason?.()||(this.master.drainState?.enabled?'Graceful wind-down hold is active; release its current generation before starting work':null);
+    if(reason)throw Error(reason);
+  }
   recoveryBlockReason() {
+    const drain=this.master.drainBlockReason?.()||(this.master.drainState?.enabled?'Graceful wind-down hold is active; release its current generation before starting work':null);
+    if(drain)return drain;
     const legacy = this.startup.status(), restore = this.master.restore;
     if (legacy.active || this.startup.task || this.startup.reconcileTask || this.startup.pendingMutations?.size) return 'A preserved-fleet recovery is still running';
     if (restore.state.active || restore.running) return 'A preserved-fleet restore is still running';
@@ -45,47 +51,46 @@ class RunAdapter {
       thresholdPercent: s.config?.thresholdPercent ?? null, autoKillArmed: s.config?.autoKillArmed === true, blocked: policy.blocked, reason: policy.reason };
   }
   async prepare(check) {
-    check(); const reason = this.recoveryBlockReason(); if (reason) throw Error(reason);
+    this.checkAdmission(check); const reason = this.recoveryBlockReason(); if (reason) throw Error(reason);
     const legacyRevision = this.startup.status().revision;
     this.master.disableAutomaticDispatch();
     // Let an existing bounded dispatch/stop finish before changing its mode.
     const deadline = Date.now() + 25000;
-    while (this.busy() || this.master.draining) { check(); if (Date.now() >= deadline) throw Error('An earlier control operation is still finishing; no work was submitted'); await new Promise(r => setTimeout(r, 250)); }
-    check();
+    while (this.busy() || this.master.draining) { this.checkAdmission(check); if (Date.now() >= deadline) throw Error('An earlier control operation is still finishing; no work was submitted'); await new Promise(r => setTimeout(r, 250)); }
+    this.checkAdmission(check);
     if (this.master.locked()) {
       const emergency = this.master.status().emergency, age = Date.now() - Date.parse(emergency.checkedAt || '');
       if (emergency.phase !== 'holding_zero' || emergency.remainingTotal !== 0 || !Number.isFinite(age) || age < 0 || age >= 35000) throw Error('Emergency shutdown has not yet verified completion');
       const bytes = fs.readFileSync(this.master.latchPath);
       const revision = createHash('sha256').update(bytes).digest('hex');
-      check(); this.master.rearm({ expectedRevision: revision });
+      this.checkAdmission(check); this.master.rearm({ expectedRevision: revision });
     }
-    if (this.master.drainState.enabled) { check(); this.master.cancelDrain(); }
-    check(); this.quota.prepareForStart();
+    this.checkAdmission(check); this.quota.prepareForStart();
     const quotaDeadline = Date.now() + 20000;
-    while (!this.quota.status().fresh) { check(); if (Date.now() >= quotaDeadline) throw Error('Usage reading is unavailable; no work was submitted'); await new Promise(r => setTimeout(r, 500)); }
+    while (!this.quota.status().fresh) { this.checkAdmission(check); if (Date.now() >= quotaDeadline) throw Error('Usage reading is unavailable; no work was submitted'); await new Promise(r => setTimeout(r, 500)); }
     const quotaReason = this.quota.dispatchBlockReason(); if (quotaReason) throw Error(quotaReason);
     const watcherDeadline = Date.now() + 25000;
-    while (await this.master.restore.watchdogDisarmed(false, () => { check(); return true; }) !== true) {
-      check(); if (Date.now() >= watcherDeadline) throw Error('Emergency watcher has not confirmed release; no agent was started'); await new Promise(r => setTimeout(r, 400));
+    while (await this.master.restore.watchdogDisarmed(false, () => { this.checkAdmission(check); return true; }) !== true) {
+      this.checkAdmission(check); if (Date.now() >= watcherDeadline) throw Error('Emergency watcher has not confirmed release; no agent was started'); await new Promise(r => setTimeout(r, 400));
     }
-    check(); if (this.master.locked()) throw Error('A newer Emergency Stop cancelled this Start');
+    this.checkAdmission(check); if (this.master.locked()) throw Error('A newer Emergency Stop cancelled this Start');
     const resource = await this.master.restore.resourceReader(), limit = this.master.restore.config;
     if (!Number.isFinite(resource.ramGiB) || resource.ramGiB < limit.minFreeRamGiB || !Number.isFinite(resource.diskGiB) || resource.diskGiB < limit.minFreeDiskGiB || !Number.isFinite(resource.cpuPercent) || resource.cpuPercent >= limit.maxCpuPercent) throw Error('Verified machine capacity is insufficient for this run');
-    check(); await this.verifyCodex(); check();
+    this.checkAdmission(check); await this.verifyCodex(); this.checkAdmission(check);
     // Before a native agent is launched, fast-forward only an unchanged, clean main.
     // GitHub ownership/PR claims are revalidated by the orchestrator after launch.
     let source = null;
-    if (this.ensureMainCurrent) { check(); source = await this.ensureMainCurrent(check); check(); }
+    if (this.ensureMainCurrent) { this.checkAdmission(check); source = await this.ensureMainCurrent(check); this.checkAdmission(check); }
     if (source?.updated) this.audit?.('mjobs_main_fast_forward', { from: source.previousHead, to: source.head, recoveryRef: source.safetyBranch });
     const launch = this.launcher.reconcile({ acceptCompletedCancellation: true });
     if (launch.requiresReconciliation || launch.pending) throw Error('A prior Orchestrator launch is still unverified; no duplicate launch was sent');
     try { await this.getSessions(); }
     catch {
-      check(); await this.launcher.launch('daemon', { beforeTrigger: () => { check(); const why = this.quota.dispatchBlockReason(); if (why || this.master.locked()) throw Error(why || 'Emergency Stop is active'); } });
+      this.checkAdmission(check); await this.launcher.launch('daemon', { beforeTrigger: () => { this.checkAdmission(check); const why = this.quota.dispatchBlockReason(); if (why || this.master.locked()) throw Error(why || 'Emergency Stop is active'); } });
       const until = Date.now() + 20000;
-      for (;;) { check(); try { await this.getSessions(); break; } catch (e) { if (Date.now() >= until) throw Error('Orchestrator is unavailable after its launch request'); await new Promise(r => setTimeout(r, 500)); } }
+      for (;;) { this.checkAdmission(check); try { await this.getSessions(); break; } catch (e) { if (Date.now() >= until) throw Error('Orchestrator is unavailable after its launch request'); await new Promise(r => setTimeout(r, 500)); } }
     }
-    check(); const project = await this.inspectProject(); check();
+    this.checkAdmission(check); const project = await this.inspectProject(); this.checkAdmission(check);
     if (!matchesProject(project))
       throw Error('MJobs AO project binding changed: expected registered ID "' + BINDING.id + '" at ' + BINDING.path + ' with MulattoTech/MJobs; no agent was launched. Repair the project registration before retrying.');
     if (legacyRevision !== this.startup.status().revision || this.recoveryBlockReason()) throw Error('Recovery state changed during Start');
@@ -111,7 +116,7 @@ class RunAdapter {
       createdForRequest: primary?.model === MODEL && primary?.mode === 'chat' && name.startsWith('MJobs run ') ? name.slice(10) : null, sessionIds: sessions.map(s => s.id) };
   }
   async launch(pending, check) {
-    check(); const current = await this.inspect(); check();
+    this.checkAdmission(check); const current = await this.inspect(); this.checkAdmission(check);
     if (pending.kind === 'resume') {
       if (current.primaryId !== pending.primaryId || current.ready) throw Error('Primary changed before resume');
       await this.command(['session','resume-agent', pending.primaryId, '--project', PROJECT, '--json'], 30000, { runStart: true });
@@ -122,7 +127,7 @@ class RunAdapter {
   }
   async instruct(current, messageId, check) {
     try {
-      check(); const observed = await this.inspect(); check();
+      this.checkAdmission(check); const observed = await this.inspect(); this.checkAdmission(check);
       if (observed.primaryId !== current.primaryId || !observed.ready || !observed.idle || observed.busy) throw Error('Primary became busy before the run instruction; no competing prompt was sent');
     } catch (error) { error.nativeSubmitted = false; throw error; }
     const args = ['send','--session',current.primaryId,'--message',MISSION];
@@ -136,7 +141,7 @@ class RunAdapter {
       pause: () => this.master.disableAutomaticDispatch(), prepare: check => this.prepare(check), inspect: pending => this.inspect({ pending }),
       launch: (pending, check) => this.launch(pending, check), instruct: (current, id, check) => this.instruct(current, id, check),
       enable: async check => {
-        check(); const current = await this.inspect(); check();
+        this.checkAdmission(check); const current = await this.inspect(); this.checkAdmission(check);
         if (!current.ready) throw Error('Primary is no longer ready');
         if (this.master.sustain?.config.enabled) this.master.sustain.enable(false);
         this.master.turbo.enable(true);

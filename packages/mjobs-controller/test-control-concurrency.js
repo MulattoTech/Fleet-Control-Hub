@@ -46,12 +46,13 @@ function staleSharedReadHarness(stale,fresh,records={pairs:[]}){
   assert.equal((await post(route,{id:'worker-1'},{'x-ao-fleet':'0'})).status,400);
   assert.equal(vm.runInContext('mutationLock',ctx),true,'bad header cannot unlock another operation');
  }
- vm.runInContext('mutationLock=false;master.drainState.enabled=true',ctx);
+ vm.runInContext("mutationLock=false;master.drainState.enabled=true;master.drainCommandAllowed=g=>g==='synthetic-generation-001'&&master.drainState.enabled&&!master.locked();",ctx);
  await assert.rejects(()=>ctx.f.command(['send','--session','worker-1','--message','Implement new task']),/wind-down/);
- await ctx.f.command(['send','--session','primary','--message','GRACEFUL WIND-DOWN ORDER FROM USER: stop assigning work'],200,{windDown:true});
+ await ctx.f.command(['send','--session','primary','--message','GRACEFUL WIND-DOWN ORDER FROM USER: stop assigning work'],200,{windDown:true,drainGeneration:'synthetic-generation-001'});
  assert.equal(calls.length,1,'only deliberate stop notice can pass draining guard');
  vm.runInContext('master.locked=()=>true',ctx);
- await assert.rejects(()=>ctx.f.command(['send','--session','primary','--message','GRACEFUL WIND-DOWN ORDER FROM USER: stop assigning work'],200,{windDown:true}),/Emergency/);
+ await assert.rejects(()=>ctx.f.command(['send','--session','primary','--message','GRACEFUL WIND-DOWN ORDER FROM USER: stop assigning work'],200,{windDown:true,drainGeneration:'synthetic-generation-001'}),/Emergency/);
+ vm.runInContext('master.locked=()=>false;master.drainState.enabled=false',ctx);
  const initiallyIdle=worker(),becameActive=worker({activity:'working',isIdle:false,busy:true});
  let race=lifecycleHarness([{offline:false,sessions:[initiallyIdle]},{offline:false,sessions:[becameActive]}]);
  await assert.rejects(()=>ctx.f.replace({id:initiallyIdle.id,model:'gpt-6-luna',effort:'high'}),/state changed/i);
