@@ -142,3 +142,10 @@ Important local evidence:
 Read-only APIs: `/api/health`, `/api/state`, `/api/preflight`, `/api/providers`, `/api/gemini-usage`, `/api/quota`, `/api/agent-plan`, `/api/startup`. Mission Control exposes them under `/fleet/api/...`. Startup/cancel/reconcile and Orchestrator opening are explicit JSON POST actions under the same local-origin/header protections as the other controls.
 
 This dashboard does not bypass provider quotas, GitHub branch protections, acceptance gates, ownership rules or application-delivery approvals.
+
+## Optional LM Studio configuration preparation
+
+The canonical Fleet package includes an explicit local inventory and OpenCode
+configuration command. See [LM Studio configuration preparation](LOCAL_MODEL_CONFIG.md)
+for required version selection, bounded loopback requests, create-only output and
+source-qualification limits.
