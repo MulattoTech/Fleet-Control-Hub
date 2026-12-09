@@ -16,7 +16,7 @@ async function completeReviewedRestore(data,{master,startup,quota,launcher,adapt
   if(data.confirm!=='COMPLETE REVIEWED RESTORE'||!data.runId||data.runId!==original.runId||
    current.runId!==original.runId||current.revision!==original.revision||digest(fs.readFileSync(startup.file))!==fingerprint||data.runId!==master.restore.state.source?.startupRunId||
    current.active||startup.task||startup.reconcileTask||startup.pendingMutations?.size||master.restore.state.active||master.restore.running||
-   sustain.running||turbo.running||findWork?.running||master.drainState.enabled||master.draining||
+   sustain.running||turbo.running||findWork?.running||master.drainBlockReason?.()||master.drainState.enabled||master.draining||
    sustain.config.enabled||turbo.config.enabled||launch.requiresReconciliation||launch.pending&&!completed)
    throw Error('Reviewed completion requires the same paused and settled Startup owner');
   adapter.safeForMutation({guardReceipt},{requireGuard:true});

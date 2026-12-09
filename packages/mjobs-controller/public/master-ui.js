@@ -25,8 +25,9 @@ const FleetMasterUI=(()=>{
    stopBtn.textContent='■ RETRY EMERGENCY';
    topBtn.textContent='■ EMERGENCY LOCKED';
    byId('masterPause').disabled=true;byId('masterDrain').disabled=true;
-   byId('masterRearm').hidden=false;
-   byId('masterCancelDrain').hidden=true;
+   byId('masterRearm').hidden=false;byId('masterRearm').disabled=!!drain.enabled;
+   byId('masterCancelDrain').hidden=!drain.enabled;byId('masterCancelDrain').disabled=typeof drain.generation!=='string'||!!drain.stateError||!!drain.releaseBlocked;
+   byId('masterCancelDrain').textContent='Release wind-down hold';
    panel.classList.add('emergency-latched');
    for(const id of ['turboAllHands','turboRun','turboToggle','sustainToggle']){const b=byId(id);if(b)b.disabled=true}
   }else if(data.restore?.active){
@@ -51,17 +52,21 @@ const FleetMasterUI=(()=>{
    byId('masterCancelDrain').hidden=true;byId('masterRearm').hidden=true;
    panel.classList.remove('emergency-latched');
   }else if(drain.enabled){
-   status='WINDING DOWN';variant='draining';
+   status=drain.phase==='completed'?'WIND-DOWN HELD':drain.stateError?'WIND-DOWN UNVERIFIED':'WINDING DOWN';variant=drain.phase==='completed'?'stopped':'draining';
    const c=drain.counts||{};
-   detail='No new dispatch. Waiting for active turns; exiting idle agent runtimes.';
+   detail=drain.stateError|| (drain.phase==='completed'?'The last scoped observation was quiet. The local hold remains active until you explicitly release it.':'No new dispatch. Waiting for active turns; exiting idle agent runtimes.');
+
+   if(drain.releaseBlocked)detail+=' Release is blocked while a drain observation or native outcome is pending.';
    extra=(c.working??'—')+' working · '+(c.idle??'—')+' waiting · '+(c.exited??'—')+' exited';
    byId('masterPause').disabled=true;byId('masterDrain').disabled=true;
    byId('masterCancelDrain').hidden=false;byId('masterRearm').hidden=true;
+   byId('masterCancelDrain').disabled=typeof drain.generation!=='string'||!!drain.stateError||!!drain.releaseBlocked;
+   byId('masterCancelDrain').textContent='Release wind-down hold';
    panel.classList.remove('emergency-latched');
   }else if(drain.phase==='completed'){
-   status='GRACEFULLY STOPPED';variant='stopped';
-   detail='All MJobs agent runtimes exited. Session metadata and Git worktrees remain preserved.';
-   extra=Object.keys(drain.processed||{}).length+' agent exits recorded';
+   status='WIND-DOWN STATUS STALE';variant='paused';
+   detail='A historical completion record does not verify current runtimes. Refresh the control status before resuming.';
+   extra='Current hold generation unavailable';
    byId('masterPause').disabled=false;byId('masterDrain').disabled=false;
    byId('masterCancelDrain').hidden=true;byId('masterRearm').hidden=true;
    panel.classList.remove('emergency-latched');
@@ -129,7 +134,11 @@ const FleetMasterUI=(()=>{
  }
  async function cancelDrain(){
   if(busy)return;
-  try{await execute('/api/master/cancel-drain',{});toast('Graceful drain canceled. Dispatch remains paused until you explicitly resume it.')}
+  try{
+   const generation=current?.drain?.generation;
+   if(typeof generation!=='string'||current?.drain?.stateError||current?.drain?.releaseBlocked)throw Error('Refresh and reconcile the current wind-down hold before release.');
+   await execute('/api/master/cancel-drain',{generation});toast('Wind-down hold released. Dispatch remains paused until you explicitly start it.');
+  }
   catch(e){toast(e.message,true)}
  }
  function askEmergency(){

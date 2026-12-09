@@ -273,6 +273,35 @@ function Invoke-FleetOrchestratorRequest {
     return [pscustomobject]$result
 }
 
+function Read-FleetDrainRecord {
+    param([string]$Path,[int]$Limit,[bool]$AllowBom=$false)
+    $stream=$null
+    try {
+        $stream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        if ($stream.Length -gt $Limit) { throw 'DRAIN_STATE_UNVERIFIED' }
+        $reader=[IO.BinaryReader]::new($stream,[Text.Encoding]::UTF8,$true)
+        try { $bytes=$reader.ReadBytes($Limit+1) } finally { $reader.Dispose() }
+        if ($bytes.Length -gt $Limit) { throw 'DRAIN_STATE_UNVERIFIED' }
+        $raw=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+        if ($raw.Length -gt 0 -and $raw[0] -eq [char]0xFEFF) {
+            if (-not $AllowBom) { throw 'DRAIN_STATE_UNVERIFIED' }
+            $raw=$raw.Substring(1)
+        }
+        # PowerShell's converter accepts comments and trailing commas; the controller does not.
+        $document=[System.Text.Json.JsonDocument]::Parse($raw)
+        try { if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) { throw 'DRAIN_STATE_UNVERIFIED' } }
+        finally { $document.Dispose() }
+        $value=$raw|ConvertFrom-Json -NoEnumerate -DateKind String -ErrorAction Stop
+        return [pscustomobject]@{found=$true;value=$value}
+    } catch {
+        $cause=$_.Exception.GetBaseException()
+        if ($null -eq $stream -and ($cause -is [IO.FileNotFoundException] -or $cause -is [IO.DirectoryNotFoundException])) {
+            return [pscustomobject]@{found=$false;value=$null}
+        }
+        throw 'DRAIN_STATE_UNVERIFIED'
+    } finally { if ($null -ne $stream) { $stream.Dispose() } }
+}
+
 function Test-FleetLaunchCancelled {
     param($Request)
     $latchPath=Join-Path $script:FleetRequestedRoot 'emergency-latch.json'
@@ -280,6 +309,36 @@ function Test-FleetLaunchCancelled {
     catch { throw 'EMERGENCY_STATE_UNREADABLE' }
     if ($latch.enabled -isnot [bool]) { throw 'EMERGENCY_STATE_INVALID' }
     if ($latch.enabled) { throw 'EMERGENCY_LOCKOUT' }
+    # Missing and unreadable paths are different: File.Exists alone conceals access errors.
+    try {
+        if (([IO.File]::GetAttributes($script:FleetRequestedRoot) -band [IO.FileAttributes]::Directory) -eq 0) { throw 'DRAIN_STATE_UNVERIFIED' }
+    } catch { throw 'DRAIN_STATE_UNVERIFIED' }
+    $drainPath=Join-Path $script:FleetRequestedRoot 'drain-state.json'
+    $markerRecord=Read-FleetDrainRecord ($drainPath+'.initialized') 4096
+    $marker=$markerRecord.value
+    if ($markerRecord.found) {
+        if ($marker -isnot [System.Management.Automation.PSCustomObject] -or
+            $marker.PSObject.Properties.Name -cnotcontains 'version' -or $marker.PSObject.Properties.Name -cnotcontains 'initialized' -or
+            $null -eq $marker.version -or $marker.version.GetType().FullName -notin @('System.Int32','System.Int64','System.UInt64','System.Double','System.Decimal') -or $marker.version -ne 1 -or $marker.initialized -isnot [bool] -or -not $marker.initialized -or
+            ($null -ne $marker.holdGeneration -and ($marker.holdGeneration -isnot [string] -or $marker.holdGeneration -cnotmatch '^[A-Za-z0-9:-]{16,96}$'))) { throw 'DRAIN_STATE_UNVERIFIED' }
+    }
+    $drainRecord=Read-FleetDrainRecord $drainPath 1048576 $true
+    if ($drainRecord.found) {
+        $drain=$drainRecord.value
+        if ($drain -isnot [System.Management.Automation.PSCustomObject] -or
+            $drain.PSObject.Properties.Name -cnotcontains 'enabled' -or $drain.PSObject.Properties.Name -cnotcontains 'phase' -or $drain.enabled -isnot [bool] -or
+            $drain.phase -isnot [string] -or $drain.phase -cnotin @('idle','draining','awaiting_retry','completed','paused','interrupted_by_emergency')) { throw 'DRAIN_STATE_UNVERIFIED' }
+        if ($null -ne $drain.generation -and ($drain.generation -isnot [string] -or $drain.generation -cnotmatch '^[A-Za-z0-9:-]{16,96}$')) { throw 'DRAIN_STATE_UNVERIFIED' }
+        foreach ($name in @('processed','inflight')) {
+            if ($drain.PSObject.Properties.Name -ccontains $name -and $drain.$name -isnot [System.Management.Automation.PSCustomObject]) { throw 'DRAIN_STATE_UNVERIFIED' }
+        }
+        foreach ($name in @('errors','history')) {
+            if ($drain.PSObject.Properties.Name -ccontains $name -and $drain.$name -isnot [array]) { throw 'DRAIN_STATE_UNVERIFIED' }
+        }
+        if ($marker.holdGeneration -or $drain.enabled -or
+            $drain.phase -cin @('draining','awaiting_retry','completed','interrupted_by_emergency') -or
+            ($null -ne $drain.inflight -and @($drain.inflight.PSObject.Properties).Count -gt 0)) { throw 'DRAIN_HOLD_ACTIVE' }
+    } elseif ($markerRecord.found) { throw 'DRAIN_STATE_UNVERIFIED' }
     $cancelPath=Join-Path $script:FleetRequestedRoot 'orchestrator-launch-cancel.json'
     if (-not [IO.File]::Exists($cancelPath)) { return $false }
     try { $cancel=[IO.File]::ReadAllText($cancelPath)|ConvertFrom-Json -DateKind String -ErrorAction Stop }

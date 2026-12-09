@@ -45,7 +45,9 @@ class StartupAdapter {
    emergency:this.emergency(),dispatchPaused:!this.master.sustain.config.enabled&&!this.master.turbo.config.enabled};
  }
  safeForMutation(ctx,{allowLatched=false,requireGuard=false}={}){
-  this.check(ctx);const s=this.safety(ctx);
+  this.check(ctx);
+  if(this.master.drainBlockReason?.()||this.master.drainState.enabled)throw Error('Graceful wind-down hold must be explicitly released before Startup');
+  const s=this.safety(ctx);
   if(s.quota.fresh!==true||!Number.isFinite(s.quota.remainingPercent)||s.quota.remainingPercent<=s.quota.minimumRemainingPercent||s.quota.remainingPercent>100||s.quota.ordinaryUsageAllowed===false)throw Error('Fresh Codex allowance above '+s.quota.minimumRemainingPercent+'% is required; change the visible start/new-work limit in Quota settings.');
   if(s.emergency.latched&&!allowLatched)throw Error('Emergency stop was engaged; no launch performed');
   if(!s.dispatchPaused)throw Error('Automatic dispatch must remain paused during Startup');
@@ -112,7 +114,7 @@ class StartupAdapter {
   this.check(ctx);
   try{
    if(this.operationBusy())throw Error('Another agent or dispatch control operation is running');
-   if(this.master.drainState.enabled)throw Error('Graceful wind-down must finish before Startup');
+   if(this.master.drainBlockReason?.()||this.master.drainState.enabled)throw Error('Graceful wind-down hold must be explicitly released before Startup');
    if(this.master.restore.state.active||this.master.restore.running)throw Error('A fleet restore operation is already running');
    const {saved,targets,revision}=this.scopeManifest(ctx);
    this.assertProjectScope(ctx,{targets,revision});
@@ -313,7 +315,7 @@ class StartupAdapter {
   const healthyIds=new Set(value.healthyIds||[]),unresolvedIds=unresolvedNativeOperations(this.master.restore.state).filter(id=>!healthyIds.has(id));
   const q=this.quota.status(),reason=this.master.locked()?'Emergency stop is active':this.quota.dispatchBlockReason()||(unresolvedIds.length?'A previous native restore is still unverified for '+unresolvedIds.join(', ')+'. No replay is permitted.':null);
   const paused=!this.master.sustain.config.enabled&&!this.master.turbo.config.enabled;
-  return {...value,ready:value.runtimesReady===true&&!reason&&!this.master.drainState.enabled,
+  return {...value,ready:value.runtimesReady===true&&!reason&&!this.master.drainBlockReason?.()&&!this.master.drainState.enabled,
    reason:reason||value.reason,dispatchPaused:paused,unresolvedNativeIds:unresolvedIds,quota:{fresh:q.fresh,remainingPercent:q.selectedRemainingPercent,minimumRemainingPercent:minimumRemaining(q.config),thresholdPercent:q.config.thresholdPercent,blocked:q.policy?.blocked===true,reason:q.policy?.reason||null,armed:q.config.autoKillArmed,guardAcknowledged:q.guardAcknowledged}};
  }
  async openUi(ctx){this.safeForMutation(ctx,{requireGuard:true});return this.launcher.launch('ui',{signal:ctx.signal,beforeTrigger:()=>this.safeForMutation(ctx,{requireGuard:true})});}
@@ -456,7 +458,7 @@ class StartupAdapter {
    const binding=this.recoveryBinding(previous,manifest,{uncommitted:previous.restoreStarted===false,durableBefore}),healthy=current.healthyIds||[],stopped=current.stoppedIds||[];
    const accounted=exactIds([...healthy,...stopped],manifest.targets.map(s=>s.id));
    const protectedNow=!e.latched&&!this.quota.dispatchBlockReason()&&q.config.enabled===true&&q.config.autoKillArmed===true&&q.config.tripped===false&&Number.isInteger(q.config.thresholdPercent)&&q.config.thresholdPercent>=0&&q.config.thresholdPercent<=50&&q.config.pollSeconds===5&&q.config.window==='any'&&q.guardAcknowledged===true&&q.guardAck?.revision===configRevision(q.config);
-   if(!operationInFlight&&restoreWasInactive&&restoreBefore===binding.stateFingerprint&&submittedIds.length===0&&dispatchPaused&&identitiesMatch&&current.recoveryIdentitiesMatch===true&&current.daemonOnline===true&&current.conflicts?.length===0&&!this.master.drainState.enabled&&binding.runId===ctx.runId&&binding.verified&&accounted&&stopped.length>0&&protectedNow){
+   if(!operationInFlight&&restoreWasInactive&&restoreBefore===binding.stateFingerprint&&submittedIds.length===0&&dispatchPaused&&identitiesMatch&&current.recoveryIdentitiesMatch===true&&current.daemonOnline===true&&current.conflicts?.length===0&&!this.master.drainBlockReason?.()&&!this.master.drainState.enabled&&binding.runId===ctx.runId&&binding.verified&&accounted&&stopped.length>0&&protectedNow){
     Object.assign(proof,{outcome:'resumable',resumeAuditComplete:true,manifestRevision:manifest.revision,
      expectedTargetIds:manifest.targets.map(s=>s.id),healthyTargetIds:[...healthy],stoppedTargetIds:[...stopped],
      verifiedStoppedCount:stopped.length,allExpectedTargetsAccounted:true,restoreBinding:binding,
@@ -487,7 +489,7 @@ class StartupAdapter {
    if(source?.startupRunId!==ctx.runId||source.projectScope!==ctx.expectedProjectId||!this.master.restore.restorationScope?.())
     throw Error('Scoped restore binding is unavailable; dispatch remains paused');
   }
-  if(this.master.restore.state.active||this.master.restore.running||unresolvedNativeReason(this.master.restore.state)||this.master.drainState.enabled)
+  if(this.master.restore.state.active||this.master.restore.running||unresolvedNativeReason(this.master.restore.state)||this.master.drainBlockReason?.()||this.master.drainState.enabled)
    throw Error('Recovery or wind-down is not settled');
   const current=this.scopeManifest(ctx);this.assertProjectScope(ctx,current);
   if(current.revision!==initial.revision||readiness.runtimesReady!==true||readiness.recoveryIdentitiesMatch!==true||readiness.conflicts?.length||

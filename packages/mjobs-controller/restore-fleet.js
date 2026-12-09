@@ -295,8 +295,10 @@ class RestoreFleet {
   return sessionsFromResponse(await response.json());
  }
  async defaultLaunchAO(){
+  const blocked=this.startBlockReason();if(blocked||this.locked())throw Error(blocked||'Emergency lockout is active');
   const ao=path.join(os.homedir(),'AppData','Local','Programs','agent-orchestrator','resources','daemon','ao.exe');
   if(!fs.existsSync(ao))throw Error('Installed Orchestrator CLI not found: '+ao);
+  const admission=this.startBlockReason();if(admission||this.locked())throw Error(admission||'Emergency lockout is active');
   const value=await execAsync(ao,['start','--json'],{windowsHide:true,timeout:25000,maxBuffer:160000});
   if(value.stderr?.includes('Error:'))throw Error(value.stderr.slice(0,350));
   return value.stdout||'start requested';
@@ -452,6 +454,7 @@ class RestoreFleet {
   };
  }
  start({autoDispatchAfter=false,manifest=null,projectScope=null,boundedPrimaryId=null,fromEmergency=false,startupRunId=null,branchAdoptionsRevision=null}={}){
+  const startBlocked=this.startBlockReason();if(startBlocked)throw Error(startBlocked);
   if(this.reviewCompleting)throw Error('Post-submission completion is still being verified');
   if(this.state.active)return this.status();
   if(this.running)throw Error('A previous restore tick is still running; no new restore was submitted');
@@ -609,6 +612,7 @@ class RestoreFleet {
    try{live=await this.getGlobalSessions()}
    catch{
     if(!operationCurrent())return interrupted();
+    const launchBlocked=this.startBlockReason();if(launchBlocked||this.locked()){this.state.lastError=launchBlocked||'Emergency lockout is active';this.save();return {paused:this.state.lastError};}
     this.state.phase='starting_ao';
     const now=this.now();
     if(now-parseTime(this.state.aoStartLastAttempt)>90000||!this.state.aoStartLastAttempt){

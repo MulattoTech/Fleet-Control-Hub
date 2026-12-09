@@ -112,8 +112,12 @@ function startupBlockReason({allowRestore=false,allowRunStart=false}={}){
 }
 function workBlockReason({allowStartupRestore=false,allowRunStart=false}={}){
  if(master?.locked())return 'Emergency shutdown lockout is active';
- if(master?.drainState?.enabled)return 'Graceful wind-down is active';
+ if(master?.drainBlockReason?.()||master?.drainState?.enabled)return 'Graceful wind-down hold is active';
  return quota?.dispatchBlockReason()||startupBlockReason({allowRestore:allowStartupRestore,allowRunStart})||null;
+}
+function assertDrainReleased(){
+ const reason=master?.drainBlockReason?.()||(master?.drainState?.enabled?'Graceful wind-down hold is active':null);
+ if(reason)throw Error(reason);
 }
 function dispatchHealthBlockReason(){
  // Report the enabled scheduler's observed hold as well as the control gates.
@@ -157,10 +161,19 @@ async function switchDispatcherMode(mode,enabled,{wait=ms=>new Promise(resolve=>
   audit('dispatcher_mode_change_failed',{mode,message:e.message});throw e;
  }finally{dispatcherModePending=null;mutationLock=false;}
 }
-async function command(args,ms=30000,{windDown=false,startupRestore=false,runStart=false}={}){
+async function command(args,ms=30000,{windDown=false,drainGeneration=null,startupRestore=false,runStart=false}={}){
  const startsWork=['send','spawn'].includes(args[0])||(args[0]==='review'&&args[1]==='trigger')||(args[0]==='session'&&['resume-agent','restore'].includes(args[1]));
  const message=args[args.indexOf('--message')+1]||'';
  const stopNotice=windDown&&args[0]==='send'&&master?.drainState?.enabled&&!master?.locked()&&message.startsWith('GRACEFUL WIND-DOWN ORDER FROM USER:');
+ const drainExit=windDown&&args[0]==='session'&&args[1]==='exit-agent';
+ const lifecycleMutation=args[0]==='session'&&['exit-agent','kill'].includes(args[1]);
+ const assertDrainCommand=()=>{
+  if(!master?.drainCommandAllowed?.(drainGeneration))throw Object.assign(Error('Graceful wind-down generation changed or emergency lockout is active before native submission'),{nativeSubmitted:false});
+ };
+ const assertLifecycle=()=>{
+  if(drainExit||stopNotice)assertDrainCommand();
+  else if(lifecycleMutation&&(master?.drainBlockReason?.()||master?.drainState?.enabled))throw Object.assign(Error('Graceful wind-down hold is active; no lifecycle mutation was submitted'),{nativeSubmitted:false});
+ };
  const authorizedRestore=startupRestore&&args[0]==='session'&&['resume-agent','restore'].includes(args[1])&&master?.restore?.state.active;
  const authorizedRun=runStart===true&&!!currentRun?.task&&currentRun.prepared===true;
  const runGeneration=currentRun?.generation;
@@ -174,6 +187,7 @@ async function command(args,ms=30000,{windDown=false,startupRestore=false,runSta
  const id=args[args.indexOf('--session')+1];
  let reserved=null,nativeSubmitted=false;
  try{
+  assertLifecycle();
   if(startsWork&&!stopNotice)assertCommand();
   reserved=args[0]==='send'&&!stopNotice&&dispatchLedger?dispatchLedger.reserve(id,message):null;
   let before=null;
@@ -191,6 +205,7 @@ async function command(args,ms=30000,{windDown=false,startupRestore=false,runSta
   const deliveryBaseline=before?.mode==='tui'&&before.harness==='codex'?deliveryReceipts.capture({id,generation:before.terminalGeneration,createdAt:before.createdAt}):null;
   if(reserved&&deliveryBaseline)dispatchLedger.attach(id,reserved.id,{baseline:deliveryBaseline,normalizedHash:require('node:crypto').createHash('sha256').update(message.replace(/\r\n/g,'\n').trimEnd()).digest('hex')});
   const sentAt=Date.now();
+  assertLifecycle();
   if(startsWork&&!stopNotice)assertCommand();
   nativeSubmitted=true;
   const x=await exec(AO,args,{windowsHide:true,timeout:ms,maxBuffer:1024*1024,cwd:root});
@@ -230,9 +245,9 @@ function transform(s,replacements){
  const prs=(s.prs||[]).map(p=>({number:p.number,url:p.url,state:p.state,ci:p.ci,review:p.review,mergeability:p.mergeability}));
  const openPRs=prs.filter(p=>p.state==='open'||p.state==='draft');
  const controllerUnavailable=s.mode==='chat'&&(s.controllerVerified!==true||!['ready','busy'].includes(s.controllerState));
- const activity=controllerUnavailable?'exited':s.activity?.state || 'unknown';
- const busy=activity==='active'||activity==='working';
- const isIdle=activity==='idle'||activity==='waiting_input';
+ const activity=controllerStopped(s)?'exited':controllerUnavailable?'unknown':s.activity?.state || 'unknown';
+ const busy=activity==='active'||activity==='working'||s.mode==='chat'&&s.controllerVerified===true&&s.controllerState==='busy';
+ const isIdle=!busy&&(activity==='idle'||activity==='waiting_input');
  // Finished PRs retain their last recorded CI result as history, not a live
  // assignment blocker. Ignore an aggregate ci_failed only when every tracked
  // reference is positively completed; missing/unknown references stay cautious.
@@ -246,7 +261,7 @@ function transform(s,replacements){
   effort:s.effort||null,issueNumber:s.issueNumber||null,task:s.task?{issueNumber:s.task.issueNumber}:null,
   kind:s.kind,role:getClass(s),status:s.status||'unknown',activity,
   lastActivity:s.activity?.lastActivityAt||s.updatedAt||null,
-  createdAt:s.createdAt||null,branch:s.branch||null,
+  createdAt:s.createdAt||null,terminalGeneration:s.terminalGeneration||null,branch:s.branch||null,
   branchState:s.branchState||{},mode:s.mode||null,prs,openPRs:openPRs.length,
   busy,isIdle,blocked,isTerminated:!!s.isTerminated,
   stateLabel:controllerUnavailable?'Controller '+(s.controllerState||'unverified'):busy?'Working':isIdle?(blocked?'Idle · CI attention':openPRs.length?'Idle · PR pending':activity==='waiting_input'?'Awaiting instruction':'Idle · available'):(activity==='exited'?'Exited':activity),
@@ -317,6 +332,10 @@ async function body(req){
  let parts=[],size=0;
  for await(const chunk of req){size+=chunk.length;if(size>20000)throw Error('Request too large');parts.push(chunk)}
  let value;try{value=JSON.parse(Buffer.concat(parts).toString('utf8')||'{}')}catch{throw Error('Invalid JSON')}
+ // Recheck after reading a slow body; headers are not a mutation reservation.
+ if((master?.drainBlockReason?.()||master?.drainState?.enabled)&&
+  !['/api/master/pause','/api/master/drain','/api/master/cancel-drain','/api/master/emergency','/api/master/restore/pause','/api/startup/cancel','/api/startup/reconcile'].includes(req.url))
+  throw Error('Graceful wind-down hold began while this request was being read; no competing action was submitted');
  // A slow request body must not bypass a Startup that began after headers.
  if(startup?.status().active&&!['/api/startup','/api/startup/cancel','/api/startup/reconcile','/api/master/emergency','/api/master/pause','/api/master/drain','/api/master/restore/pause','/api/quota/disarm','/api/agent-plan'].includes(req.url))throw Error('Protected Startup began while this request was being read; no competing action was submitted');
  return value;
@@ -432,6 +451,7 @@ async function applyAgentPlan(x){
  if(!saved)throw Error('Save a new agent plan before applying it.');
  const selection=await agentPlans.validate(saved);
  if(selection.harness==='codex')await verifyCodexExecutable();
+ assertDrainReleased();
  const plan=agentPlans.begin(old.id),priorIds=new Set(snap.sessions.map(s=>s.id));
  let spawnRequested=false;
  try{
@@ -480,6 +500,7 @@ async function retire(x){
  const fresh=assertSession(snap.sessions,pair.newId);
  if(fresh.model!==pair.model)throw Error('Replacement verification mismatch');
  await assertWorktreeClean(original);
+ assertDrainReleased();
  const directory=path.join(root,'backups');fs.mkdirSync(directory,{recursive:true});
  const stamp=Date.now();
  const output=await command(['session','history',original.id,'--limit','50'],15000);
@@ -488,6 +509,7 @@ async function retire(x){
  if(!sameMutationCandidate(original,current,s=>isRetirementCandidate(s,pair)))throw Error('Original session state changed during retirement validation. No session was killed.');
  const currentReplacement=recheck.sessions.find(s=>s.id===pair.newId);
  if(!currentReplacement||currentReplacement.isTerminated||currentReplacement.model!==pair.model||currentReplacement.createdAt!==fresh.createdAt)throw Error('Replacement state changed during retirement validation. No session was killed.');
+ assertDrainReleased();
  const kill=await command(['session','kill',original.id,'--project',projectId],20000);
  pair.retired=true;pair.retiredAt=new Date().toISOString();saveReplacements(records);
  audit('retired',{oldId:original.id,newId:fresh.id,result:kill.slice(0,400)});cached.at=0;
@@ -495,8 +517,10 @@ async function retire(x){
 }
 async function main(req,res){
  if(!['127.0.0.1:'+port,'localhost:'+port].includes(req.headers.host||''))return json(res,403,{error:'Local host only'});
- if(master?.locked()&&req.method==='POST'&&!['/api/master/emergency','/api/master/rearm','/api/master/restore','/api/master/pause','/api/agent-plan','/api/startup','/api/startup/cancel','/api/startup/reconcile','/api/run/start','/api/quota/config'].includes(req.url))return json(res,423,{error:'Emergency shutdown lockout is active; use protected Startup after the allowance reset'});
- if(master?.drainState.enabled&&req.method==='POST'&&req.url!=='/api/agent-plan'&&!req.url.startsWith('/api/master/')&&!req.url.startsWith('/api/startup')&&req.url!=='/api/run/start')return json(res,423,{error:'Graceful shutdown is draining sessions. New work is disabled'});
+ if(master?.locked()&&req.method==='POST'&&!['/api/master/emergency','/api/master/cancel-drain','/api/master/rearm','/api/master/restore','/api/master/pause','/api/agent-plan','/api/startup','/api/startup/cancel','/api/startup/reconcile','/api/run/start','/api/quota/config'].includes(req.url))return json(res,423,{error:'Emergency shutdown lockout is active; use protected Startup after the allowance reset'});
+ if((master?.drainBlockReason?.()||master?.drainState.enabled)&&req.method==='POST'&&
+    !['/api/master/pause','/api/master/drain','/api/master/cancel-drain','/api/master/emergency','/api/master/restore/pause','/api/startup/cancel','/api/startup/reconcile'].includes(req.url))
+  return json(res,423,{error:'Graceful wind-down hold is active. Release its current generation before starting work'});
  if(req.method==='GET'&&req.url==='/api/run')return json(res,200,currentRun.status());
  if(['GET','POST'].includes(req.method)&&req.url==='/api/roster'){
   try{
@@ -579,6 +603,7 @@ async function main(req,res){
    // to finish without forcing the user to retry a button press.
    for(let i=0;(sustain.running||turbo.running)&&i<80;i++)await new Promise(r=>setTimeout(r,250));
    if(sustain.running||turbo.running)return json(res,409,{error:'An automatic dispatch is still finishing. Try again after it completes.'});
+   assertDrainReleased();
    if(req.url==='/api/find-work'){
     if(typeof data.id!=='string'||!/^[a-z0-9-]{4,90}$/.test(data.id))throw Error('Valid session ID required');
     return json(res,200,await findWork.sendOne(data.id));
@@ -625,7 +650,7 @@ async function main(req,res){
     currentRun?.pause('Graceful stop requested');
     return json(res,200,await master.drain());
    }
-   if(req.url==='/api/master/cancel-drain')return json(res,200,master.cancelDrain());
+   if(req.url==='/api/master/cancel-drain')return json(res,200,master.cancelDrain({generation:data.generation}));
    if(req.url==='/api/master/restore'){
     if(data.confirm!=='RESTORE FLEET')throw Error('Exact fleet restoration confirmation required');
     if(mutationLock||sustain.running||turbo.running||findWork.running)throw Error('Another control operation is running');
@@ -717,6 +742,7 @@ async function main(req,res){
    const data=await body(req);
    for(let i=0;(sustain.running||turbo.running)&&i<80;i++)await new Promise(r=>setTimeout(r,250));
    if(sustain.running||turbo.running)return json(res,409,{error:'Automatic dispatch is still finishing; no manual action was submitted.'});
+   assertDrainReleased();
    let result;
    if(req.url==='/api/nudge')result=await nudge(data);
    if(req.url==='/api/replace')result=await replace(data);
@@ -748,16 +774,16 @@ if(!fs.existsSync(AO)){console.error('Missing Orchestrator CLI at '+AO);process.
 dispatchLedger=new DispatchLedger({root});
 setInterval(()=>{if(mutationLock||sustain?.running||turbo?.running||startup?.status()?.active||master?.restore?.state?.active)return;try{receiptReconciliation.run(dispatchLedger,sustain);}catch(e){audit('delivery_reconcile_unavailable',{reason:String(e.message).slice(0,180)});}},15000);
 orchestratorLauncher=new OrchestratorLauncher({root});
-agentPlans=new AgentPlans({root,audit,validate:async x=>validateSelection(x,await providerRuntime.get())});
+agentPlans=new AgentPlans({root,audit,beforeSave:()=>assertDrainReleased(),validate:async x=>validateSelection(x,await providerRuntime.get())});
 turbo=new Turbo({root,getState:freshMutationState,command,audit,quotaStatus:()=>{
  const q=quota?.status();return q?{fresh:q.fresh,remainingPercent:q.selectedRemainingPercent,blocked:!!quota.dispatchBlockReason()}:null;
-},isManualBusy:()=>mutationLock||!!sustain?.running||!!master?.locked()||!!master?.drainState.enabled||!!master?.restore.state.active||!!quota?.dispatchBlockReason()||!!startupBlockReason(),projectId});
-sustain=new Sustain({root,getState:state,turbo,command,audit,isManualBusy:()=>mutationLock||!!master?.locked()||!!master?.drainState.enabled||!!master?.restore.state.active||!!quota?.dispatchBlockReason()||!!startupBlockReason(),projectId});
+},isManualBusy:()=>mutationLock||!!sustain?.running||!!master?.locked()||!!(master?.drainBlockReason?.()||master?.drainState.enabled)||!!master?.restore.state.active||!!quota?.dispatchBlockReason()||!!startupBlockReason(),projectId});
+sustain=new Sustain({root,getState:state,turbo,command,audit,isManualBusy:()=>mutationLock||!!master?.locked()||!!(master?.drainBlockReason?.()||master?.drainState.enabled)||!!master?.restore.state.active||!!quota?.dispatchBlockReason()||!!startupBlockReason(),projectId});
 turbo.sustain=sustain;sustain.deliveryLedger=dispatchLedger;turbo.deliveryLedger=dispatchLedger;
 master=new MasterControls({root,sustain,turbo,command,audit,getState:state,getAllSessions:getLiveSessions,projectId,
  restoreOptions:{snapshotFrozen:()=>!!startup?.status().active||!!startup?.status().reconciliationRequired,
  launchAO:()=>orchestratorLauncher.launch('daemon',{beforeTrigger:()=>{
-  if(!master.restore.state.active||master.locked()||quota.dispatchBlockReason()||startupBlockReason({allowRestore:true}))throw Error('Restore was stopped before Orchestrator could launch');
+  if(!master.restore.state.active||master.locked()||master.drainBlockReason()||quota.dispatchBlockReason()||startupBlockReason({allowRestore:true}))throw Error('Restore was stopped before Orchestrator could launch');
  }}),runtimeHealth:runtimeHealthy,controllerStopped},
  restoreCommand:(args,ms)=>command(args,ms,{startupRestore:true}),
  startBlockReason:()=>startupBlockReason({allowRestore:true})||(!startup?.status().active&&!manualRestoreAuthorized?'Restoration awaits an explicit Startup or Restore request after this dashboard launch':null)});
@@ -783,7 +809,7 @@ if(master.restore.state.active)master.restore.pause();
 master.disableAutomaticDispatch();
 findWork=new FindWork({root,getState:state,command,audit,guard:()=>{
  if(master?.locked())return 'Emergency lockout is active';
- if(master?.drainState?.enabled)return 'Graceful wind-down is active';
+ if(master?.drainBlockReason?.()||master?.drainState?.enabled)return 'Graceful wind-down hold is active';
  if(master?.restore?.state?.active)return 'Fleet restoration is active';
  return quota?.dispatchBlockReason()||startupBlockReason()||null;
 }});
