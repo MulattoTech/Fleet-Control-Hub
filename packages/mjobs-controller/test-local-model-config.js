@@ -16,8 +16,10 @@ const ordinaryEndpoint = 'http://127.0.0.1:1234/v1';
 function code(expected) { return error => error instanceof local.LocalModelError && error.code === expected; }
 function ownedDirectory(t, diagnosticContext) {
   const temporaryRoot = os.tmpdir();
-  const directory = fs.mkdtempSync(path.join(temporaryRoot, 'fleet-lmstudio-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const createdDirectory = fs.mkdtempSync(path.join(temporaryRoot, 'fleet-lmstudio-'));
+  t.after(() => fs.rmSync(createdDirectory, { recursive: true, force: true }));
+  // Give the strict validator the canonical name of this newly owned fixture.
+  const directory = fs.realpathSync.native(createdDirectory);
   if (diagnosticContext) Object.assign(diagnosticContext, { temporaryRoot, directory });
   return directory;
 }
